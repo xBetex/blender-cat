@@ -1,25 +1,34 @@
 # Put the cat model here
 
-The model is not part of this project. Its download page marks it for **personal use**, so it can't be shipped here.
+The model is not part of this project, so you need to download it once.
 
-1. Open [Cat v1 on Free3D](https://free3d.com/3d-model/cat-v1--522281.html), uploaded by `printable_models`, and read its terms.
-2. Download it and unpack everything into this folder. Subfolders are fine.
+1. Open **[Cat 3D Model (FREE) on Sketchfab](https://sketchfab.com/3d-models/cat-3d-model-free-0db8c53b5b3d474b8a7c90e2350994f6)**,
+   uploaded by `empire2ofearth`. Downloading needs a Sketchfab account.
+2. Choose the **original format (FBX)**, 3.4 MB. The converted ones (glTF, GLB, USDZ) won't work here.
+3. Unpack it into this folder. It should look like this:
 
-The script looks for two files:
+```
+model/
+  source/cat.fbx
+  textures/Cat_diffuse.jpeg
+```
 
-| what | usual name |
-|---|---|
-| the mesh | `12221_Cat_v1_l3.obj` (an `.fbx` of the same mesh works too) |
-| its painted coat | `Cat_diffuse.jpg` (any image with "diffuse" in its name) |
+This project was made and tested with exactly these files.
 
-It has to be this exact cat, with 35,290 vertices. The skeleton, eyes and fur are placed at points measured on this
-mesh, so the script stops if it finds a different one.
+It has to be this cat, with 35,290 vertices. The skeleton, eyes and fur are placed at points measured on this mesh, so
+the script stops if it finds a different one.
 
-## About other copies
+## The same cat elsewhere
 
-The same mesh is on Sketchfab and elsewhere under several names, some of them marked Creative Commons. Those uploads
-date from 2019 or later, while a copy of the original file is dated December 2011, so the uploaders may not have had
-the right to choose that licence. The Free3D page is the earliest source we found.
+[Cat v1 on Free3D](https://free3d.com/3d-model/cat-v1--522281.html), by `printable_models`, shows the same cat, and
+is the earliest page we found for it (2018). Its downloads were failing in December 2026, so that file is untested.
+The script also reads the older `12221_Cat_v1_l3.obj` with its `Cat_diffuse.jpg`, which we have tested.
 
-Git ignores everything in this folder except this file. Please keep it that way, and don't publish the `.blend` files
-the script saves: they contain the mesh and its texture.
+## About the licence
+
+The pages disagree. Sketchfab shows Creative Commons Attribution, chosen by the uploader; Free3D shows a **personal
+use** licence; and a copy of the original file is dated 2011, before both. Until that is clear, the safe course is to
+treat the cat as personal use only, and not to share the mesh, its texture, or the `.blend` files the script saves
+(they contain both).
+
+Git ignores everything in this folder except this file. Please keep it that way.

@@ -1,5 +1,7 @@
 # Blender Cat
 
+![A furry brown tabby walking while the camera circles it](docs/cat.gif)
+
 A furry tabby that walks in a seamless loop, built and rendered by a Python script in Blender. Made as a stream
 overlay for OBS.
 
@@ -19,7 +21,8 @@ It makes two videos, each with a transparent background and with a green screen:
 
 ## What you need
 
-- **The cat model.** It is not included: see [model/README.md](model/README.md) for where to get it.
+- **The cat model**, a [free download on Sketchfab](https://sketchfab.com/3d-models/cat-3d-model-free-0db8c53b5b3d474b8a7c90e2350994f6)
+  (choose the original FBX). Unpack it into the `model` folder: see [model/README.md](model/README.md).
 - **Blender 5.3** (made with 5.3.1)
 - **ffmpeg**, on the PATH
 - A graphics card helps a lot. A Radeon RX 6600 takes about 9 seconds a frame: 26 minutes for the side view, 50 for the
@@ -74,7 +77,12 @@ They go after the `--`:
 Blender grows the hair on the first frame it renders. The script therefore always starts at frame 1; otherwise the
 fur would change slightly between runs and shimmer in the loop.
 
-## Licence
+## Credits and licence
+
+The cat's sculpted shape and painted coat are not ours; we don't know who first made them. It was published as
+[Cat v1](https://free3d.com/3d-model/cat-v1--522281.html) by `printable_models` on Free3D, and downloaded here through
+[empire2ofearth's upload](https://sketchfab.com/3d-models/cat-3d-model-free-0db8c53b5b3d474b8a7c90e2350994f6) on
+Sketchfab. The skeleton, walk, fur, eyes and lighting are added by this project.
 
 The code is under the [MIT licence](LICENSE). That does **not** cover the cat model, or pictures and videos made from
-it: those depend on the model's own terms.
+it, including the GIF above: those depend on the model's own terms.
