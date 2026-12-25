@@ -5,23 +5,72 @@
 <title>Cat (Blender)</title>
 <style>
   html, body { margin: 0; height: 100%; background: #00ff00; overflow: hidden; }
-  video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  video, canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+  p { position: fixed; inset: 0; margin: auto; width: min(80vw, 30em); height: fit-content; padding: 1.2em 1.5em;
+      box-sizing: border-box; font: 16px/1.5 "Segoe UI", system-ui, sans-serif; color: #eceef1; background: #1f2329; }
+  [hidden] { display: none; }
 </style>
 </head>
 <body>
 <!-- Looping player for the Blender cat.
      ?v=cinematic plays the orbiting camera (default: the side view).
+     ?walk=1 lets the side view walk across the window and back. &size=50: how tall its picture is, in % of the window.
      ?bg=transparent (OBS) or ?bg=RRGGBB; default green for Chroma Key. -->
-<video autoplay loop muted playsinline></video>
+<video loop muted playsinline></video>
+<canvas hidden></canvas>
+<p hidden></p>
 <script>
   const q = new URLSearchParams(location.search);
   const cinematic = q.get('v') === 'cinematic';
-  document.title = cinematic ? 'Cat (Blender cinematic)' : 'Cat (Blender)';
-  document.querySelector('video').src =
-    `renders/model/cat_model_${cinematic ? 'cinematic' : 'walk'}_alpha.webm`;
+  const walk = !cinematic && q.get('walk') === '1';
+  const video = document.querySelector('video');
+  const file = `renders/model/cat_model_${cinematic ? 'cinematic' : 'walk'}_alpha.webm`;
+  document.title = cinematic ? 'Cat (Blender cinematic)' : walk ? 'Cat (Blender walk)' : 'Cat (Blender)';
   const bg = q.get('bg');
   if (bg) for (const el of [document.documentElement, document.body])
     el.style.background = bg === 'transparent' ? 'transparent' : '#' + bg;
+
+  video.onerror = () => {
+    const note = document.querySelector('p');
+    note.textContent = `Can't play ${file}. If it isn't there yet, make it with render_ui.pyw (README.md explains how), ` +
+      'then reload this page.';
+    note.hidden = false;
+    video.hidden = true;
+  };
+  video.src = file;
+  video.play().catch(() => {});                    // onerror has the reason
+  if (walk) stroll();
+
+  // The cat walks in place in the video, so its standing paws slide back by STEP of the picture's width per frame.
+  // Moving the picture on by the same step keeps them still on the floor. Video and position are drawn together, once
+  // per video frame, so they cannot drift apart when the video stutters.
+  function stroll() {
+    const FPS = 30, STEP = 0.00385;                // between the front and hind paws nearest the camera, measured in the video
+    const size = Math.min(100, Math.max(5, +q.get('size') || 50)) / 100;
+    const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
+    video.hidden = true;
+    canvas.hidden = false;
+    let shown = 0, gone = 0, back = false;         // frame on screen, distance in picture widths, walking to the right
+
+    function draw(time) {
+      const W = Math.round(innerWidth * devicePixelRatio), H = Math.round(innerHeight * devicePixelRatio);
+      if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+      const frames = Math.round(video.duration * FPS), now = Math.round(time * FPS) % frames;
+      const h = Math.round(H * size), w = Math.round(h * video.videoWidth / video.videoHeight);
+      gone += (now - shown + frames) % frames * STEP;
+      shown = now;
+      if (gone * w > W + w) { gone = 0; back = !back; }        // out of sight: turn round and come back
+      ctx.clearRect(0, 0, W, H);
+      ctx.save();
+      if (back) { ctx.translate(W, 0); ctx.scale(-1, 1); }     // the cat in the video faces left
+      ctx.drawImage(video, Math.round(W - gone * w), H - h, w, h);
+      ctx.restore();
+    }
+    const next = video.requestVideoFrameCallback
+      ? () => video.requestVideoFrameCallback((_, frame) => { draw(frame.mediaTime); next(); })
+      : () => requestAnimationFrame(() => { if (video.readyState > 1) draw(video.currentTime); next(); });
+    next();
+  }
 </script>
 </body>
 </html>

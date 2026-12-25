@@ -8,7 +8,7 @@ cat44 is an earlier 2D cat of this project, drawn in the browser; catrig.py is i
 or use the window: render_ui.pyw (Windows)
 
 How the walk is transferred:
-  * The skeleton sits on the mesh's own joints, found by slicing the mesh (see LANDMARKS).
+  * The skeleton sits on the mesh's own joints, found by slicing the mesh (FORE, HIND, SPINE, TAIL).
   * Body: cat44's bob and pitch (calmer: bob 1, pitch 1.5) move the torso as one rigid piece.
   * Paws follow cat44's footfalls, scaled by K mesh units per cat44 px: same timing, swing,
     lift and paw roll. Each leg is then solved with the mesh's own bone lengths, so no bone stretches.
@@ -22,11 +22,13 @@ import math
 import glob
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import time
+import traceback
 
 import bpy
 from mathutils import Vector
@@ -39,25 +41,55 @@ MODEL = os.path.join(HERE, "model")
 MODEL_VERTS = 35290         # the landmarks below were measured on this one mesh
 MODEL_SCALE = 0.22613616    # units of the original OBJ -> mesh units used below
 
+
+
+def stop(why):
+    """End here with one plain line that says what is wrong. The progress window shows that line."""
+    print("ERROR:", why, flush=True)
+    sys.exit(1)
+
+
+# Checked before anything is built, because a mistyped option should not surface after the last frame.
+def size(text):
+    m = re.fullmatch(r"([1-9]\d+)x([1-9]\d+)", text.lower())
+    if not m or int(m[1]) % 2 or int(m[2]) % 2:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a size in even numbers, like 1280x720")
+    return int(m[1]), int(m[2])
+
+
+def count(text):
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a whole number from 1 up")
+    return int(text)
+
+
+def colour(text):
+    if not re.fullmatch(r"#?[0-9a-fA-F]{6}", text):
+        raise argparse.ArgumentTypeError(f"'{text}' is not a colour like 00ff00")
+    return text.lstrip("#")
+
+
 ap = argparse.ArgumentParser()
-ap.add_argument("--stills", default="")
+ap.error = stop
+ap.add_argument("--stills", type=lambda t: [count(f) for f in t.split(",")], default=[],
+                help="frame numbers, like 1,27: just these, as pictures")
 ap.add_argument("--render", action="store_true")
-ap.add_argument("--res", default="1280x720")
-ap.add_argument("--samples", type=int, default=20)
+ap.add_argument("--res", type=size, default="1280x720")
+ap.add_argument("--samples", type=count, default=20)
 ap.add_argument("--coat", default="brown", choices=["brown", "ginger"],
-                help="brown = re-tint the ginger texture toward a brown mackerel tabby")
-ap.add_argument("--cam", default="12", help="camera yaw in degrees from pure profile")
+                help="brown = re-tint the ginger texture toward a brown mackerel tabby (see COATS)")
+ap.add_argument("--cam", type=float, default=12, help="camera yaw in degrees from pure profile")
 ap.add_argument("--out", default=os.path.join(HERE, "renders", "model"))
 ap.add_argument("--save", default="")
 ap.add_argument("--cinematic", action="store_true",
                 help="orbit camera around the cat (3 walk loops, 10.4 s) instead of the fixed side view")
 ap.add_argument("--fur", type=int, default=1, help="0 = no particle fur (the painted texture only)")
-ap.add_argument("--hairs", type=int, default=22000, help="parent hairs; each gets 20 children")
-ap.add_argument("--green", default="00ff00", help="chroma-key colour of the MP4, hex RRGGBB "
+ap.add_argument("--hairs", type=count, default=22000, help="parent hairs; each gets 20 children")
+ap.add_argument("--green", type=colour, default="00ff00", help="chroma-key colour of the MP4, hex RRGGBB "
                 "(00ff00 is the player's green and OBS's own Green preset)")
 ap.add_argument("--no-encode", action="store_true", help="--render: leave the PNG frames, make no videos")
 ap.add_argument("--encode-only", action="store_true", help="only make the videos from frames already rendered")
-ap.add_argument("--frames", type=int, default=0, help="quick test: render only the first N frames, into "
+ap.add_argument("--frames", type=count, default=0, help="quick test: render only the first N frames, into "
                 "loop_test or cinematic_test, so the finished frames and videos stay untouched")
 ap.add_argument("--resume", action="store_true", help="--render: keep the frames already there, render the missing")
 ap.add_argument("--ffmpeg", default="", help="path to ffmpeg (default: PATH, then C:\\ffmpeg\\bin)")
@@ -96,8 +128,11 @@ BLINK = (44 if args.cinematic else WALK + 20, 22, 12, 34)
 TWITCH = [(18, 1), (206, -1)] if args.cinematic else [(48, 1)]
 FLICK = (0, .3, .85, 1, .72, .38, .22, .42, .52, .4, .25, .13, .05, 0)          # one flick and a smaller echo, per frame
 VIDEO = "cat_model_cinematic" if args.cinematic else "cat_model_walk"
+LAST = min(TOTAL, args.frames or TOTAL)
 if args.frames:
     SHOT, VIDEO = SHOT + "_test", VIDEO + "_test"
+if max(args.stills, default=0) > TOTAL:
+    stop(f"--stills: this video has frames 1 to {TOTAL}")
 
 # ---------------------------------------------------------------- landmarks (mesh units: y forward is -, z up, x side)
 FORE = dict(scap=(-1.65, 5.8, 0.85), shoulder=(-2.5, 4.25, 1.0), elbow=(-1.95, 2.7, 0.85),
@@ -321,8 +356,8 @@ def import_model():
         bpy.ops.import_scene.fbx(filepath=MESH)
     ob = max((o for o in bpy.data.objects if o.type == "MESH"), key=lambda o: len(o.data.vertices))
     if len(ob.data.vertices) != MODEL_VERTS:
-        sys.exit(f"{MESH} has {len(ob.data.vertices)} vertices instead of {MODEL_VERTS}: this is another cat, "
-                 "and the skeleton would not fit it. See model/README.md.")
+        stop(f"{MESH} has {len(ob.data.vertices)} vertices instead of {MODEL_VERTS}: this is another cat, "
+             "and the skeleton would not fit it. See model/README.md.")
     if MESH.lower().endswith(".obj"):
         ob.matrix_world = Matrix.Diagonal((-MODEL_SCALE, MODEL_SCALE, MODEL_SCALE, 1))
     ob.matrix_world = Matrix.Rotation(-math.pi / 2, 4, "Z") @ Matrix.Scale(SM, 4) @ ob.matrix_world
@@ -400,6 +435,18 @@ def tune_coat(cat, lids):
     me.uv_layers.active_index = act
 
 
+# Coat colour by the brightness of the painted texture (linear luminance): stripes, coat, highlights. The painted hair
+# and stripes stay; only the colours are chosen here.
+COATS = {
+    # brown mackerel tabby: black-brown stripes, grey-brown agouti, cream highlights
+    "brown": [(0.0, (22, 18, 15)), (0.045, (36, 29, 23)), (0.1, (74, 61, 48)), (0.18, (124, 108, 88)),
+              (0.3, (170, 154, 128)), (0.5, (220, 208, 184))],
+    # the texture's own ginger, a little less saturated: light bouncing between the strands deepens the colour again
+    "ginger": [(0.0, (34, 18, 11)), (0.045, (92, 52, 32)), (0.1, (134, 82, 50)), (0.18, (166, 118, 80)),
+               (0.3, (194, 158, 124)), (0.5, (226, 208, 188))],
+}
+
+
 def coat_color(nt, eye_rim=False):
     """Texture -> coat colour, shared by the skin and the fur. Returns (colour socket, texture node).
     Hair strands take the UV of the point they grow from, so each strand gets its stripe's colour."""
@@ -408,45 +455,39 @@ def coat_color(nt, eye_rim=False):
     uvn = nt.nodes.new("ShaderNodeUVMap")
     uvn.uv_map = "UVMap"
     nt.links.new(uvn.outputs["UV"], tex.inputs["Vector"])
-    col = tex.outputs["Color"]
-    if args.coat == "brown":
-        # keep the painted hair and stripes, but remap their brightness onto a brown mackerel tabby:
-        # black-brown stripes, grey-brown agouti, cream highlights (positions are linear luminance)
-        lum = nt.nodes.new("ShaderNodeRGBToBW")
-        nt.links.new(col, lum.inputs["Color"])
-        ramp = nt.nodes.new("ShaderNodeValToRGB")
-        tuv = nt.nodes.new("ShaderNodeUVMap")                     # see tune_coat; 0, 0 on the eyelids, which lack it
-        tuv.uv_map = "Tune"
-        xy = nt.nodes.new("ShaderNodeSeparateXYZ")
-        nt.links.new(tuv.outputs["UV"], xy.inputs["Vector"])
+    lum = nt.nodes.new("ShaderNodeRGBToBW")
+    nt.links.new(tex.outputs["Color"], lum.inputs["Color"])
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    tuv = nt.nodes.new("ShaderNodeUVMap")                         # see tune_coat; 0, 0 on the eyelids, which lack it
+    tuv.uv_map = "Tune"
+    xy = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(tuv.outputs["UV"], xy.inputs["Vector"])
 
-        def math_node(op, a, b, c=None):
-            m = nt.nodes.new("ShaderNodeMath")
-            m.operation = op
-            for i, v in enumerate((a, b, c)):
-                if hasattr(v, "node"):
-                    nt.links.new(v, m.inputs[i])
-                elif v is not None:
-                    m.inputs[i].default_value = v
-            return m.outputs["Value"]
-        val = math_node("MULTIPLY_ADD", lum.outputs["Val"], xy.outputs["X"], lum.outputs["Val"])
-        if eye_rim:
-            shut = nt.nodes.new("ShaderNodeValue").outputs["Value"]
-            for f in range(BLINK[0] - 1, BLINK[0] + sum(BLINK[1:]) + 2):
-                shut.default_value = blink(f)
-                shut.keyframe_insert("default_value", frame=f)
-            val = math_node("ADD", val, math_node("MULTIPLY", xy.outputs["Y"], shut))
-        nt.links.new(val, ramp.inputs["Fac"])
-        stops = [(0.0, (22, 18, 15)), (0.045, (36, 29, 23)), (0.1, (74, 61, 48)), (0.18, (124, 108, 88)),
-                 (0.3, (170, 154, 128)), (0.5, (220, 208, 184))]
-        el = ramp.color_ramp.elements
-        while len(el) < len(stops):
-            el.new(0.5)
-        for e, (pos, c) in zip(el, stops):
-            e.position = pos
-            e.color = tuple((v / 255) ** 2.2 for v in c) + (1.0,)
-        col = ramp.outputs["Color"]
-    return col, tex
+    def math_node(op, a, b, c=None):
+        m = nt.nodes.new("ShaderNodeMath")
+        m.operation = op
+        for i, v in enumerate((a, b, c)):
+            if hasattr(v, "node"):
+                nt.links.new(v, m.inputs[i])
+            elif v is not None:
+                m.inputs[i].default_value = v
+        return m.outputs["Value"]
+    val = math_node("MULTIPLY_ADD", lum.outputs["Val"], xy.outputs["X"], lum.outputs["Val"])
+    if eye_rim:
+        shut = nt.nodes.new("ShaderNodeValue").outputs["Value"]
+        for f in range(BLINK[0] - 1, BLINK[0] + sum(BLINK[1:]) + 2):
+            shut.default_value = blink(f)
+            shut.keyframe_insert("default_value", frame=f)
+        val = math_node("ADD", val, math_node("MULTIPLY", xy.outputs["Y"], shut))
+    nt.links.new(val, ramp.inputs["Fac"])
+    stops = COATS[args.coat]
+    el = ramp.color_ramp.elements
+    while len(el) < len(stops):
+        el.new(0.5)
+    for e, (pos, c) in zip(el, stops):
+        e.position = pos
+        e.color = tuple((v / 255) ** 2.2 for v in c) + (1.0,)
+    return ramp.outputs["Color"], tex
 
 
 def coat_material():
@@ -1264,8 +1305,7 @@ def use_gpu():
 
 def setup_scene(cat):
     sc = bpy.context.scene
-    W, H = (int(v) for v in args.res.lower().split("x"))
-    sc.render.resolution_x, sc.render.resolution_y = W, H
+    sc.render.resolution_x, sc.render.resolution_y = args.res
     sc.render.fps = FPS
     sc.frame_start, sc.frame_end = 1, TOTAL
     sc.render.film_transparent = True
@@ -1294,7 +1334,7 @@ def setup_scene(cat):
     center = Vector(((min(v.x for v in bb) + max(v.x for v in bb)) / 2 + 0.02, 0, 0.17))
     cam_d = bpy.data.cameras.new("Cam"); cam_d.lens = 85
     cam = bpy.data.objects.new("Cam", cam_d); sc.collection.objects.link(cam); sc.camera = cam
-    yaw = math.radians(float(args.cam))
+    yaw = math.radians(args.cam)
     dist = 2.0
     cam.location = center + Vector((-math.sin(yaw) * dist, -math.cos(yaw) * dist, 0.16))
     cam.rotation_euler = (center - cam.location).to_track_quat("-Z", "Y").to_euler()
@@ -1328,36 +1368,55 @@ EDGE_FADE = ("split[c][a];[a]alphaextract,format=gray,geq=lum='"
              "255*ld(0)*(ld(1)+(1-ld(1))*ld(2))'[m];[c][m]alphamerge")
 
 
-def encode(out):
-    """Loop frames -> WebM with alpha (OBS) and an MP4 on chroma green."""
+def find_ffmpeg():
     ff = args.ffmpeg or shutil.which("ffmpeg") or r"C:\ffmpeg\bin\ffmpeg.exe"
-    if not os.path.exists(ff) and not shutil.which(ff):
-        print("ENCODE skipped: ffmpeg not found (pass --ffmpeg PATH)")
-        return
-    frames = sorted(glob.glob(os.path.join(out, SHOT, "frame_*.png")))
-    if not frames:
-        print("ENCODE skipped: no frames in", os.path.join(out, SHOT))
-        return
-    W, H = (int(v) for v in args.res.lower().split("x"))
+    if not os.path.isfile(ff) and not shutil.which(ff):
+        stop("ffmpeg was not found, and the videos cannot be made without it. README.md says how to install it. "
+             "(--ffmpeg PATH if it is somewhere else, --no-encode for the pictures only)")
+    return ff
+
+
+def frame(f):
+    return os.path.join(args.out, SHOT, "frame_%04d.png" % f)
+
+
+def check_frames():
+    ready = sum(os.path.exists(frame(f)) for f in range(1, LAST + 1))
+    if ready < LAST:
+        stop(f"only {ready} of {LAST} frames are in {os.path.join(args.out, SHOT)}. "
+             "Render the rest first: --render --resume")
+
+
+def encode(out, ff):
+    """Loop frames -> WebM with alpha (OBS) and an MP4 on chroma green."""
+    def ffmpeg(*options):
+        r = subprocess.run([ff, "-y", "-loglevel", "error", *options], stderr=subprocess.PIPE)
+        said = r.stderr.decode("utf-8", "replace").strip()
+        if said:
+            print(said)
+        if r.returncode:
+            stop(f"ffmpeg could not make the videos: {said.splitlines()[-1] if said else 'it gave no reason'}. "
+                 "The frames are kept; --encode-only tries again.")
+
+    W, H = png_size(frame(1))                                 # not --res: these may be older frames of another size
     src = ["-framerate", str(FPS), "-i", os.path.join(out, SHOT, "frame_%04d.png")]
     webm = os.path.join(out, VIDEO + "_alpha.webm")
     mp4 = os.path.join(out, VIDEO + "_green.mp4")
     fresh = {v: v.replace(VIDEO, VIDEO + ".new") for v in (webm, mp4)}      # the old videos stay until both are ready
-    subprocess.run([ff, "-y", "-loglevel", "error", *src, "-vf", "format=rgba," + EDGE_FADE,
-                    "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
-                    "-b:v", "0", "-crf", "26", "-row-mt", "1", "-auto-alt-ref", "0",
-                    "-metadata:s:v:0", "alpha_mode=1", fresh[webm]], check=True)
-    subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=0x{args.green}:s={W}x{H}:r={FPS}",
-                    *src, "-filter_complex", f"[1]format=rgba,{EDGE_FADE}[k];[0][k]overlay=shortest=1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                    "-crf", "18", fresh[mp4]], check=True)
+    ffmpeg(*src, "-vf", "format=rgba," + EDGE_FADE, "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
+           "-b:v", "0", "-crf", "26", "-row-mt", "1", "-auto-alt-ref", "0",
+           "-metadata:s:v:0", "alpha_mode=1", fresh[webm])
+    ffmpeg("-f", "lavfi", "-i", f"color=c=0x{args.green}:s={W}x{H}:r={FPS}", *src,
+           "-filter_complex", f"[1]format=rgba,{EDGE_FADE}[k];[0][k]overlay=shortest=1",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", fresh[mp4])
     for old, new in fresh.items():
         try:
             os.replace(new, old)
         except PermissionError:                               # open in a player that will not let go: write into it
             shutil.copyfile(new, old)
             os.remove(new)
-    print(f"ENCODE {len(frames)} frames -> {webm}")
-    print(f"ENCODE {len(frames)} frames -> {mp4}")
+    print(f"ENCODE {webm}")
+    print(f"ENCODE {mp4}")
 
 
 def build():
@@ -1387,7 +1446,7 @@ def build():
 
 
 def report(stage, **more):
-    """Say where the render is, for the progress window (render_ui.py): one small file per video."""
+    """Say where the render is, for the progress window (render_ui.pyw): one small file per video."""
     if not args.render and not args.encode_only:
         return
     STATUS.update(stage=stage, pid=os.getpid(), total=TOTAL, now=time.time(), **more)
@@ -1404,23 +1463,29 @@ def report(stage, **more):
 STATUS = {"done": 0, "todo": 0}
 
 
+def png_size(path):
+    with open(path, "rb") as fh:
+        return struct.unpack(">II", fh.read(24)[16:24].ljust(8, b"\0"))
+
+
 def whole(path):
     """False for a PNG of another size, or one cut short by a render that was stopped while writing it."""
     with open(path, "rb") as fh:
-        size = "%dx%d" % struct.unpack(">II", fh.read(24)[16:24].ljust(8, b"\0"))
         fh.seek(max(0, os.path.getsize(path) - 12))
-        return size == args.res.lower() and b"IEND" in fh.read()
+        return png_size(path) == args.res and b"IEND" in fh.read()
 
 
 def main():
+    ff = find_ffmpeg() if args.encode_only or args.render and not args.no_encode else None      # not after 25 minutes
     if args.encode_only:
+        check_frames()
         report("encoding", resume=True)
-        encode(args.out)
+        encode(args.out, ff)
         report("done")
         return
     if not MESH or not TEX:
-        sys.exit(f"The cat model is missing: no {'mesh' if not MESH else 'Cat_diffuse texture'} in {MODEL}. "
-                 "It cannot be shipped with this project; model/README.md says where to get it.")
+        stop(f"The cat model is missing: no {'mesh' if not MESH else 'Cat_diffuse texture'} in {MODEL}. "
+             "It cannot be shipped with this project; model/README.md says where to get it.")
     report("building", resume=args.resume)
     build()
     if args.save:
@@ -1429,15 +1494,16 @@ def main():
     sc = bpy.context.scene
     if args.stills:
         grow_hair(sc)
-        for f in (int(x) for x in args.stills.split(",")):
+        for f in args.stills:
             sc.frame_set(f)
             sc.render.filepath = os.path.join(args.out, "still_%03d.png" % f)
             bpy.ops.render.render(write_still=True)
     if args.render:
         render_loop(sc)
-        if not args.no_encode:
+        check_frames()
+        if ff:
             report("encoding")
-            encode(args.out)
+            encode(args.out, ff)
         report("done")
 
 
@@ -1455,23 +1521,21 @@ def grow_hair(sc):
 def render_loop(sc):
     """Render every frame that is not there yet. The hair grows on the first frame rendered, so that is always
     frame 1: a run that started elsewhere would get slightly different hair, and the fur would shimmer."""
-    last = min(TOTAL, args.frames or TOTAL)
-    frame = lambda f: os.path.join(args.out, SHOT, "frame_%04d.png" % f)
     for old in glob.glob(os.path.join(args.out, SHOT, "frame_*.png")):
         n = int(old[-8:-4])
-        if not args.resume or n == 1 or n > last or not whole(old):
+        if not args.resume or n == 1 or n > LAST or not whole(old):
             os.remove(old)
 
     extra = lambda f: (blink(f), [f - s for s, _ in TWITCH if 0 < f - s < len(FLICK) - 1])
 
     def reuse(f):                                             # side view: both walk loops match, but for blink and ears
-        return not args.cinematic and f + WALK <= last and extra(f) == extra(f + WALK)
+        return not args.cinematic and f + WALK <= LAST and extra(f) == extra(f + WALK)
 
-    for f in range(1, last + 1):
+    for f in range(1, LAST + 1):
         if reuse(f) and os.path.exists(frame(f)):
             shutil.copyfile(frame(f), frame(f + WALK))
-    copied = {f + WALK for f in range(1, last + 1) if reuse(f)}
-    todo = [f for f in range(1, last + 1) if f not in copied and not os.path.exists(frame(f))]
+    copied = {f + WALK for f in range(1, LAST + 1) if reuse(f)}
+    todo = [f for f in range(1, LAST + 1) if f not in copied and not os.path.exists(frame(f))]
 
     def written(s, *_):
         f = s.frame_current
@@ -1481,10 +1545,14 @@ def render_loop(sc):
     bpy.app.handlers.render_write.append(written)
     report("rendering", todo=len(todo), started=time.time())
     sc.render.use_overwrite = False                           # skip the frames that are already there
-    sc.frame_end = last
+    sc.frame_end = LAST
     sc.render.filepath = os.path.join(args.out, SHOT, "frame_")
     bpy.ops.render.render(animation=True)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as err:                                  # Blender would report success after a crashed script
+        traceback.print_exc()
+        stop(f"{type(err).__name__}: {' '.join(str(err).split())}")

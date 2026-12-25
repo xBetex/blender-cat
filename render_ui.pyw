@@ -29,10 +29,11 @@ opt = opt.parse_args()
 BG, CARD, TROUGH, INK, SOFT = "#1f2329", "#292e36", "#3a404a", "#eceef1", "#a3abb6"
 AMBER, GREEN = "#d3a850", "#8fae6b"
 VIDEOS = [
-    dict(key="loop", name="Side view", total=208, minutes=26, file="cat_model_walk", page="", still=27,
+    dict(key="loop", name="Side view", total=208, minutes=23, file="cat_model_walk", still=27,
+         play=[("Play", ""), ("Walk across", "?walk=1")],
          args=["--save", "cat_model_walk.blend"]),
-    dict(key="cinematic", name="Cinematic", total=312, minutes=50, file="cat_model_cinematic", page="?v=cinematic",
-         still=60, args=["--cinematic"]),
+    dict(key="cinematic", name="Cinematic", total=312, minutes=42, file="cat_model_cinematic", still=60,
+         play=[("Play", "?v=cinematic")], args=["--cinematic"]),
 ]
 ENCODE_SECONDS = 60
 
@@ -94,8 +95,14 @@ def find_blender():
     return max(found, key=os.path.getmtime) if found else None
 
 
-def has_model():
-    return any(f.lower().endswith((".obj", ".fbx")) for _, _, names in os.walk(os.path.join(HERE, "model")) for f in names)
+def reason(log):
+    """Why a render stopped: rig_model.py ends with one ERROR line that says so."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            said = [line[7:].strip() for line in fh if line.startswith("ERROR: ")]
+    except OSError:
+        said = []
+    return said[-1] if said else "Blender gave no reason."
 
 
 def clock(t):
@@ -132,8 +139,9 @@ class Card(tk.Frame):
         row = tk.Frame(self, bg=CARD)
         row.grid(row=3, column=1, sticky="w", pady=(z(8), z(14)))
         self.main = self.button(row, self.act)
-        self.play = self.button(row, self.open_player)
-        self.play.config(text="Play")
+        self.play = [self.button(row, lambda page=page: self.open_player(page)) for _, page in v["play"]]
+        for b, (text, _) in zip(self.play, v["play"]):
+            b.config(text=text)
 
     def draw_bar(self, _=None):
         self.bar.coords(self.fill, 0, 0, self.bar.winfo_width() * self.part, self.app.z(8))
@@ -152,7 +160,7 @@ class Card(tk.Frame):
         stage, n, total = s["stage"], s["ready"], v["total"]
         if self.proc and self.proc.poll() is not None:                      # one we started has ended
             if self.proc.returncode and not self.stopped:
-                self.app.say(f"The {v['name'].lower()} render stopped with an error. Details: {self.log}")
+                self.app.say(f"The {v['name'].lower()} stopped: {reason(self.log)}\nFull log: {self.log}")
             self.proc = None
         if self.proc and s["reported"] != self.proc.pid:
             stage = "building"                                              # Blender is still starting up
@@ -187,7 +195,8 @@ class Card(tk.Frame):
         else:
             self.main.config(text={"partial": "Continue", "unmade": "Make videos", "none": "Render"}.get(stage, "Render again"),
                              state="disabled" if busy else "normal")
-        self.play.config(state="normal" if s["video"] else "disabled")
+        for b in self.play:
+            b.config(state="normal" if s["video"] else "disabled")
         still = os.path.join(opt.dir, v["key"], "frame_%04d.png" % v["still"])
         self.preview(s["frame"] if self.live or not os.path.exists(still) else still)
 
@@ -227,9 +236,6 @@ class Card(tk.Frame):
                 "Render again", f"Render the {name} again? It takes about {v['minutes']} minutes.\n\nThe current video "
                 "stays in place until the new one is ready.", parent=self.app.root):
             return
-        if "--encode-only" not in job and not has_model():
-            self.app.say("The cat model is missing. Put it in the model folder first: model/README.md says where to get it.")
-            return
         exe = find_blender()
         if not exe:
             self.app.say("Blender was not found in Program Files.")
@@ -244,8 +250,8 @@ class Card(tk.Frame):
         self.app.say("")
         self.app.tick(again=False)
 
-    def open_player(self):
-        url = "file:///" + os.path.join(HERE, "play.html").replace("\\", "/") + self.v["page"]
+    def open_player(self, page):
+        url = "file:///" + os.path.join(HERE, "play.html").replace("\\", "/") + page
         for root in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")):
             chrome = os.path.join(root, "Google", "Chrome", "Application", "chrome.exe")
             if os.path.exists(chrome):
@@ -272,10 +278,9 @@ class App:
         self.note = tk.Label(root, bg=BG, fg=SOFT, font=("Segoe UI", 9), anchor="w", justify="left", wraplength=self.z(590))
         self.note.pack(fill="x", padx=self.z(16), pady=self.z(10))
         self.message = ""
-        self.tick()
-        root.update_idletasks()                                             # lay it out once to learn its height
-        root.geometry(f"{self.z(640)}x{root.winfo_reqheight()}")
+        root.geometry(f"{self.z(640)}x{self.z(400)}")
         root.resizable(True, False)
+        self.tick()
 
     def say(self, text):
         self.message = text
@@ -290,6 +295,9 @@ class App:
         self.root.title(f"{live[0].pct['text']} {live[0].v['name']} · Cat render" if live else "Cat render")
         self.note.config(text=self.message or ("You can close this window and the render keeps going. While it is open, "
                                                "it keeps the PC awake." if live else "One video renders at a time."))
+        self.root.update_idletasks()                                        # a longer message needs a taller window
+        if self.root.winfo_height() != self.root.winfo_reqheight():
+            self.root.geometry(f"{max(self.root.winfo_width(), self.z(620))}x{self.root.winfo_reqheight()}")
         # ask Windows not to sleep while a render is running (undone when it ends or the window closes)
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if live else 0x80000000)
         if again:

@@ -1,6 +1,7 @@
-"""Cat 44 walk rig, ported 1:1 from cat44-anatomy.html (sections 1-5 of draw(), solveLimbIK, pawPose).
+"""The cat's walk: every joint at any moment of the stride.
 
-Pure Python, no Blender dependency, so it can be checked against the JavaScript version.
+Ported 1:1 from cat44, an earlier 2D cat drawn in the browser (its page is not in this repository).
+Pure Python, no Blender dependency.
 All values are in the 2D canvas space of cat44: x to the right (the cat faces -x),
 y downward, ground at y = GROUND_Y.
 """

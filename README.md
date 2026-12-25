@@ -24,14 +24,15 @@ It makes two videos, each with a transparent background and with a green screen:
 - **The cat model**, a [free download on Sketchfab](https://sketchfab.com/3d-models/cat-3d-model-free-0db8c53b5b3d474b8a7c90e2350994f6)
   (choose the original FBX). Unpack it into the `model` folder: see [model/README.md](model/README.md).
 - **Blender 5.3** (made with 5.3.1)
-- **ffmpeg**, on the PATH
-- A graphics card helps a lot. A Radeon RX 6600 takes about 9 seconds a frame: 26 minutes for the side view, 50 for the
+- **ffmpeg**, which makes the videos. On Windows: `winget install Gyan.FFmpeg`, then open a new terminal or window
+- A graphics card helps a lot. A Radeon RX 6600 takes about 8 seconds a frame: 23 minutes for the side view, 42 for the
   cinematic. Nvidia, Intel and Apple cards should work too, but only AMD on Windows has been tested.
 
 ## Make the videos
 
-**On Windows**, double-click `render_ui.pyw` (it needs Python). It shows the progress, the time left and the newest
-frame, and has buttons to render, stop, continue and play.
+**On Windows**, double-click `render_ui.pyw`. It shows the progress, the time left and the newest frame, and has buttons
+to render, stop, continue and play. It needs [Python 3](https://www.python.org/downloads/); `pip install pillow` is
+optional and makes the preview smoother.
 
 **Or from a terminal** in this folder:
 
@@ -47,7 +48,20 @@ If `blender` isn't on your PATH, use its full path. The results go to `renders/m
 | `cat_model_walk_alpha.webm`, `cat_model_cinematic_alpha.webm` | OBS Media Source with Loop on; transparent |
 | `cat_model_walk_green.mp4`, `cat_model_cinematic_green.mp4` | a Chroma Key filter; the green is `#00ff00` |
 
-`play.html` loops the side view on green. Add `?v=cinematic` for the other one, or `?bg=transparent` for no background.
+## Play them
+
+`play.html` loops the side view on green. Add these to its address, joined with `&`:
+
+| | |
+|---|---|
+| `?v=cinematic` | the orbiting camera |
+| `?walk=1` | the cat walks across the window, leaves, and comes back the other way |
+| `?walk=1&size=30` | the same, with the cat's picture 30 % of the window's height (default 50) |
+| `?bg=transparent` | no background, for OBS; or a colour, like `?bg=0000ff` |
+
+To let the cat walk over your stream, add a **Browser** source in OBS as wide as the canvas. Leave **Local file** off,
+because it doesn't take the options, and set the URL to
+`file:///C:/path/to/blender-cat/play.html?walk=1&bg=transparent`.
 
 ## Options
 
@@ -59,18 +73,22 @@ They go after the `--`:
 | `--frames 5` | quick test in its own folder; finished frames and videos stay untouched |
 | `--resume` | with `--render`: keep the frames already there |
 | `--encode-only` | rebuild the videos from the finished frames |
+| `--no-encode` | with `--render`: the frames only, no videos (works without ffmpeg) |
 | `--res 1920x1080` | picture size (default 1280x720) |
 | `--samples 48` | cleaner picture, slower (default 20) |
-| `--coat ginger` | the model's own colours instead of the brown tabby |
+| `--coat ginger` | ginger like the model's own paint, instead of the brown tabby |
 | `--fur 0` | no fur, much faster |
+| `--hairs 10000` | thinner fur (default 22000, each with 20 children) |
 | `--cam 0` | exact profile (default: turned 12 degrees) |
 | `--green 0000ff` | another key colour |
 | `--save cat.blend` | keep the Blender scene |
+| `--out folder` | another place for the results |
+| `--ffmpeg path` | ffmpeg, if it is not on the PATH |
 
 ## How it works
 
 - `catrig.py` is the walk: footfalls, leg joints, body and tail for any moment of the stride. It is plain Python, ported
-  from an earlier 2D version of this cat called cat44.
+  from an earlier 2D version of this cat called cat44, which is not in this repository.
 - `rig_model.py` finds the matching joints on the mesh, drives them with that walk, and adds the fur, eyes and lights.
 - `render_ui.pyw` is the progress window.
 
