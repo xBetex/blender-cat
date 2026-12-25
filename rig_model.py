@@ -1428,6 +1428,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     sc = bpy.context.scene
     if args.stills:
+        grow_hair(sc)
         for f in (int(x) for x in args.stills.split(",")):
             sc.frame_set(f)
             sc.render.filepath = os.path.join(args.out, "still_%03d.png" % f)
@@ -1438,6 +1439,17 @@ def main():
             report("encoding")
             encode(args.out)
         report("done")
+
+
+def grow_hair(sc):
+    """The hair grows on the first frame rendered. Make that frame 1, with a tiny throwaway picture, so a still of
+    any frame gets the same fur as the videos."""
+    r, c = sc.render, sc.cycles
+    size, samples = r.resolution_percentage, c.samples
+    sc.frame_set(1)
+    r.resolution_percentage, c.samples = 5, 1
+    bpy.ops.render.render()
+    r.resolution_percentage, c.samples = size, samples
 
 
 def render_loop(sc):
