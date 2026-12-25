@@ -8,15 +8,18 @@ overlay for OBS.
 The script takes a plain sculpted cat and adds:
 
 - a skeleton and a calm four-beat walk, with the legs solved so the paws stay on the floor
+- a pause: it slows down, stands, looks at you with a slow blink, and walks on
+- a tail with moods: it ripples with each step, twitches with the ear, and curls into a question mark for you
 - 22,000 particle hairs with 20 children each, combed by body region
 - glossy eyes with slit pupils, eyelids and a slow blink, whiskers, and an ear flick now and then
-- a head that looks around, and a raised, swaying tail
+- a head that looks around
 
-It makes two videos, each with a transparent background and with a green screen:
+It makes three videos, each with a transparent background and with a green screen:
 
 | | length | camera |
 |---|---|---|
 | Side view | 6.9 s | fixed |
+| Stop and look | 13.9 s | fixed; made for the walk across the screen |
 | Cinematic | 10.4 s | one full orbit around the cat |
 
 ## What you need
@@ -25,8 +28,8 @@ It makes two videos, each with a transparent background and with a green screen:
   (choose the original FBX). Unpack it into the `model` folder: see [model/README.md](model/README.md).
 - **Blender 5.3** (made with 5.3.1)
 - **ffmpeg**, which makes the videos. On Windows: `winget install Gyan.FFmpeg`, then open a new terminal or window
-- A graphics card helps a lot. A Radeon RX 6600 takes about 8 seconds a frame: 23 minutes for the side view, 42 for the
-  cinematic. Nvidia, Intel and Apple cards should work too, but only AMD on Windows has been tested.
+- A graphics card helps a lot. A Radeon RX 6600 takes about 8 seconds a frame: 23 minutes for the side view, 42
+  each for the other two. Nvidia, Intel and Apple cards should work too, but only AMD on Windows has been tested.
 
 ## Make the videos
 
@@ -38,10 +41,11 @@ optional and makes the preview smoother.
 
 ```
 blender -b -P rig_model.py -- --render
+blender -b -P rig_model.py -- --pause --render
 blender -b -P rig_model.py -- --cinematic --render
 ```
 
-If `blender` isn't on your PATH, use its full path. The results go to `renders/model/`:
+Render the side view first: the pause reuses its frames. If `blender` isn't on your PATH, use its full path. The results go to `renders/model/`:
 
 | file | for |
 |---|---|
@@ -55,13 +59,23 @@ If `blender` isn't on your PATH, use its full path. The results go to `renders/m
 | | |
 |---|---|
 | `?v=cinematic` | the orbiting camera |
-| `?walk=1` | the cat walks across the window, leaves, and comes back the other way |
-| `?walk=1&size=30` | the same, with the cat's picture 30 % of the window's height (default 50) |
+| `?v=pause` | the clip in which the cat stops and looks |
+| `?walk=1` | the cat walks across the window now and then, sometimes stopping to look at you. Click the window to call it |
+| `&size=30` | with `walk`: the cat's picture is 30 % of the window's height (default 50) |
+| `&rest=120` | with `walk`: it stays away for up to 120 seconds between two crossings (default 20) |
+| `&on=scene` | with `walk`, in OBS: it crosses only when you change the scene |
+| `&on=live` | with `walk`, in OBS: it crosses when the stream or the virtual camera starts. `&on=scene,live` does both |
 | `?bg=transparent` | no background, for OBS; or a colour, like `?bg=0000ff` |
 
 To let the cat walk over your stream, add a **Browser** source in OBS as wide as the canvas. Leave **Local file** off,
 because it doesn't take the options, and set the URL to
 `file:///C:/path/to/blender-cat/play.html?walk=1&bg=transparent`.
+
+For `on=scene`, the same source has to be in every scene where the cat may appear: copy it, then **Paste (Reference)** in
+the others. Keep **Shutdown source when not visible** and **Refresh browser when scene becomes active** off, or the page
+reloads instead of walking.
+
+Without the "stop and look" video the cat still crosses, but never stops.
 
 ## Options
 
@@ -87,13 +101,15 @@ They go after the `--`:
 
 ## How it works
 
-- `catrig.py` is the walk: footfalls, leg joints, body and tail for any moment of the stride. It is plain Python, ported
+- `catrig.py` is the walk: footfalls, leg joints and body for any moment of the stride. It is plain Python, ported
   from an earlier 2D version of this cat called cat44, which is not in this repository.
+- `pause.py` plans the stop: the footprints of the last and first steps, the body's speed, the look and the blink.
+- `tail.py` is the tail: how it is carried, and what it does when.
 - `rig_model.py` finds the matching joints on the mesh, drives them with that walk, and adds the fur, eyes and lights.
 - `render_ui.pyw` is the progress window.
 
-Blender grows the hair on the first frame it renders. The script therefore always starts at frame 1; otherwise the
-fur would change slightly between runs and shimmer in the loop.
+Blender grows the hair on the first frame it renders. The script therefore always starts with a tiny throwaway picture of
+the same moment; otherwise the fur would change slightly between runs and shimmer in the loop.
 
 ## Credits and licence
 

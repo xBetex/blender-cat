@@ -10,6 +10,9 @@ import math
 CFG = dict(bob=3, pitch=3, height=115, scapulaGlide=9, chestDepth=62, belly=50,
            gimbal=0.88, stride=62, lift=9, speed=0.06)
 GROUND_Y = 110.0
+SWING = 0.35                                    # share of the stride a paw spends in the air
+DUTY = 1 - SWING
+OFFSETS = dict(BL=0.0, FL=0.75, BR=0.5, FR=0.25)            # when in the stride each paw lifts off (far, far, near, near)
 
 FORE_POLE, HIND_POLE = (1.0, 0.2), (-1.0, 0.2)
 FORE_LIMITS = (40 * math.pi / 180, 172 * math.pi / 180)
@@ -57,9 +60,9 @@ def paw_pose(leg, kind):
     if pw["inAir"]:
         s = pw["s"]
         if kind == "fore":
-            th = -1.55 * math.sin(math.pi * s ** 0.85)
+            th = -1.55 * pw["size"] * math.sin(math.pi * s ** 0.85)
         else:
-            th = -0.6 * math.sin(math.pi * s) - 0.9 * min(1, math.hypot(top["x"] - A["x"], top["y"] - A["y"]) / 11)
+            th = -0.6 * pw["size"] * math.sin(math.pi * s) - 0.9 * min(1, math.hypot(top["x"] - A["x"], top["y"] - A["y"]) / 11)
         th = max(-1.9, th)
         for _ in range(10):
             c = paw_center(A, th)
@@ -73,17 +76,18 @@ def paw_pose(leg, kind):
     return leg
 
 
-def pose(phase, cfg=CFG, tail_rate=1.4):
-    """Every joint of the cat at a given gait phase (radians)."""
+def pose(phase, cfg=CFG, tail_rate=1.4, pace=1.0, paws=None):
+    """Every joint of the cat at a given gait phase (radians). For a cat that isn't simply walking (see pause.py),
+    pace scales the body's walking motion and paws says where each paw is."""
     gy = GROUND_Y
-    bobbing = cfg["bob"] * math.cos(phase * 4 - 0.8 * math.pi)
-    pitch = cfg["pitch"] * math.sin(phase * 2 + 0.6)
+    bobbing = pace * cfg["bob"] * math.cos(phase * 4 - 0.8 * math.pi)
+    pitch = pace * cfg["pitch"] * math.sin(phase * 2 + 0.6)
     body_root_y = gy - cfg["height"] + bobbing
-    lateral = math.sin(phase) * 2.6
+    lateral = pace * math.sin(phase) * 2.6
 
     withers = P(-45, body_root_y - pitch)
     pelvis = P(52 + lateral * 0.25, body_root_y - 8 + pitch)
-    scap = math.sin(phase * 2) * cfg["scapulaGlide"]
+    scap = pace * math.sin(phase * 2) * cfg["scapulaGlide"]
     sh_near = P(withers["x"] + 4, withers["y"] + 24 + scap * 0.4)
     sh_far = P(withers["x"] - 2, withers["y"] + 22 - scap * 0.4)
     ribcage = P(-22, withers["y"] + 28)
@@ -103,25 +107,27 @@ def pose(phase, cfg=CFG, tail_rate=1.4):
     occiput = P(head["x"] + 16, head["y"] - 16)
     throat = P(head["x"] + 6, head["y"] + 16)
 
-    phases = dict(BL=0.0, FL=math.pi * 1.5, BR=math.pi, FR=math.pi * 0.5)
-    swing = 0.35
-    duty = 1 - swing
-    v_end = swing / duty
+    v_end = SWING / DUTY
 
-    def compute_paw(ph_off, root_x):
-        u = ((phase + ph_off) / (math.pi * 2)) % 1
-        if u < swing:
-            s = u / swing
+    def compute_paw(leg, root_x):
+        if paws:
+            p = paws[leg]
+            s, k = p["s"] or 0.0, p["size"]
+            return dict(x=root_x - p["ahead"], y=gy - k * cfg["lift"] * 16 * s * s * (1 - s) * (1 - s),
+                        inAir=p["s"] is not None, s=s, size=k)
+        u = (phase / (math.pi * 2) + OFFSETS[leg]) % 1
+        if u < SWING:
+            s = u / SWING
             s2, s3 = s * s, s * s * s
             h00, h10, h01, h11 = 2 * s3 - 3 * s2 + 1, s3 - 2 * s2 + s, -2 * s3 + 3 * s2, s3 - s2
             x = root_x + cfg["stride"] * (h00 * 0.5 + h10 * v_end + h01 * -0.5 + h11 * v_end)
             y = gy - cfg["lift"] * 16 * s2 * (1 - s) * (1 - s)
-            return dict(x=x, y=y, inAir=True, s=s, p=0.0)
-        p = (u - swing) / duty
-        return dict(x=root_x - cfg["stride"] * 0.5 + cfg["stride"] * p, y=gy, inAir=False, s=0.0, p=p)
+            return dict(x=x, y=y, inAir=True, s=s, size=1.0)
+        p = (u - SWING) / DUTY
+        return dict(x=root_x - cfg["stride"] * 0.5 + cfg["stride"] * p, y=gy, inAir=False, s=0.0, size=1.0)
 
     def fore(sh, paw):
-        wo = -6 * math.sin(math.pi * paw["s"]) if paw["inAir"] else 0
+        wo = -6 * paw["size"] * math.sin(math.pi * paw["s"]) if paw["inAir"] else 0
         wr = P(paw["x"] + wo, paw["y"] - 15)
         elbow, wrist = solve_limb_ik(sh, wr, 44, 46, FORE_POLE, FORE_LIMITS)
         return paw_pose(dict(shoulder=sh, elbow=elbow, wrist=wrist, paw=paw), "fore")
@@ -129,16 +135,16 @@ def pose(phase, cfg=CFG, tail_rate=1.4):
     def hind(hp, paw):
         ho, hl = 5, 0
         if paw["inAir"]:
-            ho = 5 - 6 * math.sin(math.pi * paw["s"])
-            hl = 11 * math.sin(math.pi * paw["s"])
+            ho = 5 - 6 * paw["size"] * math.sin(math.pi * paw["s"])
+            hl = 11 * paw["size"] * math.sin(math.pi * paw["s"])
         hk = P(paw["x"] + ho, paw["y"] - 23 - hl)
         knee, hock = solve_limb_ik(hp, hk, 50, 52, HIND_POLE, HIND_LIMITS)
         return paw_pose(dict(hip=hp, knee=knee, hock=hock, paw=paw), "hind")
 
-    paw_bl = compute_paw(phases["BL"], hip_far["x"] - 4 - lateral * 0.25)
-    paw_br = compute_paw(phases["BR"], hip_near["x"] - 4 - lateral * 0.25)
-    paw_fl = compute_paw(phases["FL"], sh_far["x"] - 2)
-    paw_fr = compute_paw(phases["FR"], sh_near["x"] - 2)
+    paw_bl = compute_paw("BL", hip_far["x"] - 4 - lateral * 0.25)
+    paw_br = compute_paw("BR", hip_near["x"] - 4 - lateral * 0.25)
+    paw_fl = compute_paw("FL", sh_far["x"] - 2)
+    paw_fr = compute_paw("FR", sh_near["x"] - 2)
 
     tail = [P(rump_top["x"] + 3, rump_top["y"] + 2)]
     tail_side = [0.0]

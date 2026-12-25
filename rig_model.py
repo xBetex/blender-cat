@@ -4,6 +4,7 @@ cat44 is an earlier 2D cat of this project, drawn in the browser; catrig.py is i
 
     blender -b --python rig_model.py -- --render                 side view, 208 frames and its two videos
     blender -b --python rig_model.py -- --cinematic --render     orbiting camera, 312 frames and its two videos
+    blender -b --python rig_model.py -- --pause --render         side view with a stop and a look at the viewer, 416 frames
     blender -b --python rig_model.py -- --stills 1,14,27,40      single pictures
 or use the window: render_ui.pyw (Windows)
 
@@ -12,7 +13,7 @@ How the walk is transferred:
   * Body: cat44's bob and pitch (calmer: bob 1, pitch 1.5) move the torso as one rigid piece.
   * Paws follow cat44's footfalls, scaled by K mesh units per cat44 px: same timing, swing,
     lift and paw roll. Each leg is then solved with the mesh's own bone lengths, so no bone stretches.
-  * Tail: cat44's raised, waving tail shape, laid along the mesh tail's bone lengths.
+  * Tail: its own curve and moods (tail.py), laid along the mesh tail's bone lengths.
   * Head: steadied against the body pitch (cat44's head gimbal).
 On top of that: particle fur (fur_maps), eyes, eyelids and whiskers (add_eyes, add_lids, add_whiskers).
 """
@@ -36,6 +37,8 @@ from mathutils import Vector
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import catrig  # noqa: E402
+import pause  # noqa: E402
+import tail  # noqa: E402
 
 MODEL = os.path.join(HERE, "model")
 MODEL_VERTS = 35290         # the landmarks below were measured on this one mesh
@@ -83,6 +86,8 @@ ap.add_argument("--out", default=os.path.join(HERE, "renders", "model"))
 ap.add_argument("--save", default="")
 ap.add_argument("--cinematic", action="store_true",
                 help="orbit camera around the cat (3 walk loops, 10.4 s) instead of the fixed side view")
+ap.add_argument("--pause", action="store_true",
+                help="side view for play.html?walk=1: one plain walk loop, then three in which the cat stops and looks")
 ap.add_argument("--fur", type=int, default=1, help="0 = no particle fur (the painted texture only)")
 ap.add_argument("--hairs", type=count, default=22000, help="parent hairs; each gets 20 children")
 ap.add_argument("--green", type=colour, default="00ff00", help="chroma-key colour of the MP4, hex RRGGBB "
@@ -116,18 +121,23 @@ FPS = 30
 STRIDE_FRAMES = 52          # 2*pi / 0.06 per 1/60 s = 104.7 frames at 60 fps -> 52 at 30 fps
 CYCLES = 2
 FUR_LEN = 0.0165            # longest body fur, metres
-TAIL_RATE = 1.5             # 3 tail waves over 2 strides: a seamless loop
 WALK = STRIDE_FRAMES * CYCLES                                    # one walk loop
-TOTAL = WALK * (3 if args.cinematic else 2)                      # whole walk loops, so both views loop
-SHOT = "cinematic" if args.cinematic else "loop"                 # frame folder
+if args.cinematic and args.pause:
+    stop("--cinematic and --pause are two different videos: choose one")
+SHOT = "cinematic" if args.cinematic else "pause" if args.pause else "loop"         # frame folder
+TOTAL = WALK * dict(loop=2, cinematic=3, pause=4)[SHOT]          # whole walk loops, so every video loops
+PAUSE_AT = WALK + 1                                              # --pause: the frame where pause.py takes over
 # One slow blink per video: first frame, then frames to close, rest and reopen. The cinematic's ends as the cat meets
 # the camera; the side view's falls in its second walk loop, so the first can be reused around it (see main).
-BLINK = (44 if args.cinematic else WALK + 20, 22, 12, 34)
+BLINK = dict(loop=(WALK + 20, 22, 12, 34), cinematic=(44, 22, 12, 34),
+             pause=(PAUSE_AT + pause.BLINK[0], *pause.BLINK[1:]))[SHOT]
 # Ear flicks: (first frame, ear: 1 near the camera, -1 far). In the side view it falls in the first walk loop, at a
 # moment whose twin in the second loop is inside the blink, so no extra frame has to be rendered for it.
-TWITCH = [(18, 1), (206, -1)] if args.cinematic else [(48, 1)]
+TWITCHES = dict(loop=[(48, 1)], cinematic=[(18, 1), (206, -1)],
+                pause=[(PAUSE_AT + t, side) for t, side in pause.TWITCH])
+TWITCH = TWITCHES[SHOT]
 FLICK = (0, .3, .85, 1, .72, .38, .22, .42, .52, .4, .25, .13, .05, 0)          # one flick and a smaller echo, per frame
-VIDEO = "cat_model_cinematic" if args.cinematic else "cat_model_walk"
+VIDEO = dict(loop="cat_model_walk", cinematic="cat_model_cinematic", pause="cat_model_pause")[SHOT]
 LAST = min(TOTAL, args.frames or TOTAL)
 if args.frames:
     SHOT, VIDEO = SHOT + "_test", VIDEO + "_test"
@@ -210,7 +220,7 @@ def ik2(root, target, l1, l2, pole):
 def cycle_refs():
     """Per-leg ankle reference (mean x over the stride, stance height) and the mean body pose."""
     n = 120
-    poses = [catrig.pose(2 * math.pi * i / n, CFG, tail_rate=TAIL_RATE) for i in range(n)]
+    poses = [catrig.pose(2 * math.pi * i / n, CFG) for i in range(n)]
     refs = {}
     for _, key, _, _ in LEGS:
         xs = [p[key]["ankle"]["x"] for p in poses]
@@ -224,6 +234,7 @@ def cycle_refs():
 
 
 REFS, MID0, ANG0, HEAD0 = cycle_refs()
+GLANCE = (math.radians(22), math.radians(34))   # how far neck and head turn to look at the viewer
 
 
 def rest_joints():
@@ -238,14 +249,21 @@ def rest_joints():
     return J
 
 
-def pose_joints(phase):
-    c = catrig.pose(phase, CFG, tail_rate=TAIL_RATE)
-    half = catrig.pose(phase + math.pi, CFG, tail_rate=TAIL_RATE)
+def pose_joints(phase, t=None, straight=False):
+    """Every joint at a gait phase. t: frames into the pause (pause.py), or None while the cat simply walks.
+    straight: with the tail as it was sculpted, straight back."""
+    pace, paws, swapped, glance = 1.0, None, None, 0.0
+    if t is not None:
+        pace, paws, glance = pause.pace(t), pause.paws(t), pause.glance(t)
+        swapped = dict(paws, FR=paws["FL"], FL=paws["FR"])
+    c = catrig.pose(phase, CFG, pace=pace, paws=paws)
+    half = catrig.pose(phase + math.pi, CFG, pace=pace, paws=swapped)
     J = {}
     # rigid body: cat44's pitch (about the mid-body) and bob, plus the lowered stance
     mid = ((c["withers"]["x"] + c["pelvis"]["x"]) / 2, (c["withers"]["y"] + c["pelvis"]["y"]) / 2)
     da = math.atan2(c["pelvis"]["y"] - c["withers"]["y"], c["pelvis"]["x"] - c["withers"]["x"]) - ANG0
-    shift = ((mid[0] - MID0[0]) * K * 0.3, (mid[1] - MID0[1]) * K + BODY_DROP)
+    breath = 0.016 * (1 - pace) * math.sin(phase * 0.5)                                # seen only while it stands
+    shift = ((mid[0] - MID0[0]) * K * 0.3, (mid[1] - MID0[1]) * K + BODY_DROP - breath)
     piv = uv(PIVOT)
 
     def body(p2):
@@ -254,17 +272,26 @@ def pose_joints(phase):
     for j in ("pelvis", "hips", "chest", "neck"):
         J[j] = body(uv(SPINE[j]))
     # head and neck: steadied against the pitch, a slight nod
-    nod = 0.025 * math.sin(phase * 2 + 1.0)
+    nod = pace * 0.025 * math.sin(phase * 2 + 1.0)
     hv = ((c["head"]["y"] - HEAD0[1]) * K * 0.5)
     neck_v = rot(sub(uv(SPINE["headj"]), uv(SPINE["neck"])), da * 0.25 - 0.15)   # carry the neck a little lower
     # looking around: a slow, uneven side-to-side turn with a soft bounce on each step.
     # Every frequency is a multiple of 0.5 per stride, so it repeats exactly over the 2-stride loop.
     look = 0.75 * math.sin(phase * 0.5 + 0.3) + 0.35 * math.sin(phase * 1.5 + 1.1)
-    side = look + 0.18 * math.sin(phase * 2 + 0.5)
+    side = (look + pace * 0.18 * math.sin(phase * 2 + 0.5)) * (1 - glance)
     nod += 0.04 * math.sin(phase + 2.0)                        # glance a little up and down while looking
     headj = add(add(J["neck"], neck_v), (0, -shift[1] * 0.5 + hv))
     J["headj"] = (headj, 0.16 * side)
-    J["nose"] = (add(headj, rot(sub(uv(SPINE["nose"]), uv(SPINE["headj"])), nod - 0.24)), 0.42 * side)
+    J["nose"] = (add(headj, rot(sub(uv(SPINE["nose"]), uv(SPINE["headj"])), nod - 0.24 + 0.07 * glance)), 0.42 * side)
+    if glance:                                                 # turn to the viewer: the neck first, the head the rest
+        def turned(base, tip, angle):
+            (u0, v0), x0 = base
+            (u1, v1), x1 = tip
+            du, dx = u1 - u0, x1 - x0
+            return (u0 + du * math.cos(angle) + dx * math.sin(angle), v1), x0 - du * math.sin(angle) + dx * math.cos(angle)
+        neck, tips = (J["neck"], 0.0), (J["headj"], J["nose"])
+        J["headj"], J["nose"] = (turned(neck, tip, glance * GLANCE[0]) for tip in tips)
+        J["nose"] = turned(J["headj"], J["nose"], glance * GLANCE[1])
     # legs
     xs = {}
     for name, key, kind, side in LEGS:
@@ -297,31 +324,16 @@ def pose_joints(phase):
             pts[top] = body(uv(L[top]))
         for j, p2 in pts.items():
             J[f"{name}_{j}"] = (p2, L[j][2] * side)
-    # tail: cat44's shape, along the mesh tail's lengths
-    ct = [P(p) for p in c["tail"]]
-    cum = [0.0]
-    for i in range(1, len(ct)):
-        cum.append(cum[-1] + length(sub(ct[i], ct[i - 1])))
-
-    def at(f):
-        d = f * cum[-1]
-        for i in range(1, len(ct)):
-            if cum[i] >= d:
-                t = (d - cum[i - 1]) / ((cum[i] - cum[i - 1]) or 1e-9)
-                return add(ct[i - 1], sub(ct[i], ct[i - 1]), t), c["tailSide"][i - 1] + (c["tailSide"][i] - c["tailSide"][i - 1]) * t
-        return ct[-1], c["tailSide"][-1]
-
+    # tail: the curve of tail.py, along the mesh tail's lengths
     mt = [uv(p) for p in TAIL]
     seg = [length(sub(mt[i + 1], mt[i])) for i in range(len(mt) - 1)]
-    total = sum(seg)
-    J["tail0"] = (body(mt[0]), 0.0)
-    f = 0.0
+    at, x, done = body(mt[0]), 0.0, 0.0
+    J["tail0"] = (at, x)
     for i, L in enumerate(seg):
-        a, _ = at(f)
-        f += L / total
-        b, side_sway = at(f)
-        d = rot(unit(sub(b, a)), da)
-        J[f"tail{i + 1}"] = (add(J["tail0"][0] if i == 0 else J[f"tail{i}"][0], d, L), side_sway * K * 1.2)
+        up, side = (math.radians(a) for a in tail.angles((done + L / 2) / sum(seg), phase / (2 * math.pi) * STRIDE_FRAMES, t))
+        done += L
+        at, x = add(at, rot((math.cos(up) * math.cos(side), -math.sin(up) * math.cos(side)), da), L), x + L * math.sin(side)
+        J[f"tail{i + 1}"] = (body(mt[i + 1]), 0.0) if straight else (at, x)
     # to world
     out = {}
     for k, v in J.items():
@@ -331,6 +343,14 @@ def pose_joints(phase):
             (u, vv), x = v, 0.0
         out[k] = W3(u, -vv, x)
     return out
+
+
+def joints_at(f):
+    """The cat in frame f of this video. Counting within the walk loop makes repeated frames exactly equal.
+    Frame 0 is not part of the video. The hair is grown on it, so there the tail is straight: combed on a bent tail,
+    the strands would stand out at the bend."""
+    return pose_joints(2 * math.pi * (max(0, f - 1) % WALK) / STRIDE_FRAMES,
+                       f - PAUSE_AT if args.pause and f >= PAUSE_AT else None, straight=f == 0)
 
 
 BONES = [("hips", "pelvis", "hips"), ("chest", "hips", "chest"), ("neck", "neck", "headj"), ("head", "headj", "nose"),
@@ -381,7 +401,7 @@ def smooth(a, b, v):
 
 def tune_coat(cat, lids):
     """A second UV map used as two numbers per point (hair strands inherit UVs, not plain attributes):
-    x = extra brightness, because the texture is painted almost black inside the back legs;
+    x = extra brightness, because the texture is painted almost black inside the back legs (and less on the tail tip);
     y = what the dark rim painted round the eyes lacks to match the coat, added only while the eyes are shut."""
     from mathutils.kdtree import KDTree
     me = cat.data
@@ -423,6 +443,8 @@ def tune_coat(cat, lids):
         if ear:                                                   # the wisps inside are pale, the back a little lighter
             wisp = ear_wisp(v)
             more = 0.35 * ear * (1 - wisp) + wisp * min(20.0, max(0.0, 0.32 / max(lum[v.index], 0.01) - 1))
+        if u > 7.0 and z > 4.0:                                   # a tabby's dark tail tip
+            more = -TAIL_TIP[args.coat] * smooth(7.35, 8.0, u)
         ring = 0.0
         if far[v.index] < 0.16:
             around = coat.find_n(v.co, 8)
@@ -445,6 +467,7 @@ COATS = {
     "ginger": [(0.0, (34, 18, 11)), (0.045, (92, 52, 32)), (0.1, (134, 82, 50)), (0.18, (166, 118, 80)),
                (0.3, (194, 158, 124)), (0.5, (226, 208, 188))],
 }
+TAIL_TIP = dict(brown=0.62, ginger=0.3)         # how much darker the tip of the tail is
 
 
 def coat_color(nt, eye_rim=False):
@@ -475,7 +498,7 @@ def coat_color(nt, eye_rim=False):
     val = math_node("MULTIPLY_ADD", lum.outputs["Val"], xy.outputs["X"], lum.outputs["Val"])
     if eye_rim:
         shut = nt.nodes.new("ShaderNodeValue").outputs["Value"]
-        for f in range(BLINK[0] - 1, BLINK[0] + sum(BLINK[1:]) + 2):
+        for f in lid_frames():
             shut.default_value = blink(f)
             shut.keyframe_insert("default_value", frame=f)
         val = math_node("ADD", val, math_node("MULTIPLY", xy.outputs["Y"], shut))
@@ -551,7 +574,7 @@ FUR_LAY = [
     ("back", (0.80, 0, 0.02), 0.36),                # spine and crown: straight back
     ("front", (0.12, 0, -0.80), 0.36),              # chest and the front of the legs: down
     ("shin", (-0.35, 0, -0.70), 0.36),              # legs and paws that slope forward: down toward the toes
-    ("tail", (0.64, 0, 0.42), 0.34),                # front of the raised tail: up along it
+    ("tail", (0.85, 0, -0.12), 0.27),               # the tail, straight when it is combed: along it, a little flatter
     ("brow", (0.45, 0, 0.55), 0.34),                # forehead: up and over
     ("cheek", (0.40, 0, -0.12), 0.36),              # face below the eyes: back along the cheek
     ("ear", (0.14, 0, 0.66), 0.30),                 # outside of the ears: short, up toward the tip
@@ -597,9 +620,9 @@ def ear_wisp(v):
 
 def fur_maps(cat, bare=()):
     """Vertex groups: where fur grows, in which direction, and how long (1 = FUR_LEN).
-    Places come from the rest pose, but slopes from frame 1: the hair grows on the cat as posed there."""
+    Places come from the rest pose, but slopes from frame 0: the hair grows on the cat as posed there."""
     dens = {n: {} for n, _, _ in FUR_LAY}
-    bpy.context.scene.frame_set(1)
+    bpy.context.scene.frame_set(0)
     posed = cat.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices
     slope = [v.normal.copy() for v in posed]
     area = [0.0] * len(cat.data.vertices)
@@ -621,8 +644,10 @@ def fur_maps(cat, bare=()):
     for v in cat.data.vertices:
         u, z, x = v.co.x / SM, v.co.z / SM, abs(v.co.y) / SM
         d, L = 1.0, 0.68
-        if u > 4.0 and z > 4.0:                                   # tail
-            L = 0.95
+        on_tail = smooth(3.8, 4.5, u) if z > 4.0 else 0.0
+        if on_tail:                                               # fuller in the middle, slim toward the tip
+            along = (u - TAIL[0][0]) / (TAIL[-1][0] - TAIL[0][0])
+            L += (0.62 + 0.2 * smooth(0.0, 0.4, along) - 0.4 * smooth(0.55, 1.0, along) - L) * on_tail
         elif u < -2.6 and z > 5.9:                                # head: longer cheeks, short toward the face
             L = 0.24 + 0.36 * smooth(-4.3, -2.8, u)
             brow = smooth(7.35, 7.6, z)                           # fur starts further forward above the eyes
@@ -651,11 +676,12 @@ def fur_maps(cat, bare=()):
         if v.index in bare:                                       # eye sockets and lids
             d = 0.0
         n = slope[v.index]
+        if d * on_tail > 0.01:
+            dens["tail"][v.index] = d * on_tail
+            d *= 1 - on_tail
         w = clears("flank", n)
         steep = None                                              # takes over where `other` is too steep as well
-        if z > 4.0 and (u > 4.0 or u > 3.2 and n.x < -0.2):       # tail and its root
-            other, steep = "back", "tail"
-        elif u < -2.6 and z > 5.9 and n.x < 0:
+        if u < -2.6 and z > 5.9 and n.x < 0:
             other = "brow" if z > 7.25 else "cheek"
         elif n.z > 0.3 and n.x > -0.42:
             other = "back"
@@ -663,7 +689,7 @@ def fur_maps(cat, bare=()):
             other = "front"
             if z < 3.3:
                 steep = "shin"
-        keep = clears(other, n, 0.42 if steep == "tail" else 0.24) if steep else 1.0   # no ridge where the tail bends
+        keep = clears(other, n) if steep else 1.0
         for name, part in (("flank", w), (other, (1 - w) * keep), (steep, (1 - w) * (1 - keep))):
             if d * part > 0.01:
                 dens[name][v.index] = d * part
@@ -929,20 +955,29 @@ def add_eyes(cat, rig, lids):
                 ob.shape_key_add(name="open", from_mix=False)
                 kb = ob.shape_key_add(name="settled", from_mix=False)
                 kb.points.foreach_set("co", [x for v in vs for x in c + (v - c).normalized() * (R - 0.012 * SM)])
-                for f in range(BLINK[0] - 1, BLINK[0] + sum(BLINK[1:]) + 2):
+                for f in lid_frames():
                     kb.value = settle(blink(f))
                     kb.keyframe_insert("value", frame=f)
             ride(ob, rig, [(range(len(vs)), mix)])
 
 
+SOFT_EYES = 0.35            # how far the lids hang during a look at the viewer
 LID_MEET = 0.70             # where the lids meet: the upper one does most of the travel, as on a real cat
 
 
 def blink(f):
-    """How closed the eyes are at frame f (0..1): ease shut, rest a moment, open more slowly."""
+    """How closed the eyes are at frame f (0..1): ease shut, rest a moment, open more slowly. While the cat looks at
+    the viewer its lids hang a little, because wide-open eyes would stare."""
     start, shut, rest, reopen = BLINK
     ease = lambda v: (lambda t: t * t * (3 - 2 * t))(max(0.0, min(1.0, v)))
-    return min(ease((f - start) / shut), 1 - ease((f - start - shut - rest) / reopen))
+    b = min(ease((f - start) / shut), 1 - ease((f - start - shut - rest) / reopen))
+    return max(b, SOFT_EYES * pause.glance(f - PAUSE_AT)) if args.pause and f >= PAUSE_AT else b
+
+
+def lid_frames():
+    """Every frame in which the lids move, and one more on either side."""
+    moving = [f for f in range(1, TOTAL + 1) if blink(f)]
+    return range(moving[0] - 1, moving[-1] + 2)
 
 
 def settle(b):
@@ -1090,7 +1125,7 @@ def add_lids(cat, rig, lids):
             keys = me.shape_keys
             keys.use_relative = False
             f0, f1 = keys.key_blocks[0].frame, keys.key_blocks[-1].frame
-            for f in range(BLINK[0] - 1, BLINK[0] + sum(BLINK[1:]) + 2):
+            for f in lid_frames():
                 keys.eval_time = f0 + (f1 - f0) * blink(f)
                 keys.keyframe_insert("eval_time", frame=f)
             ride(ob, rig, [(range(len(me.vertices)), mix)])
@@ -1437,9 +1472,9 @@ def build():
     add_eyes(cat, rig, lids)
     add_lids(cat, rig, lids)
     add_whiskers(cat, rig)
-    frames = [(f, pose_joints(2 * math.pi * (f - 1) / STRIDE_FRAMES)) for f in range(1, TOTAL + 2)]
+    frames = [(f, joints_at(f)) for f in range(TOTAL + 2)]
     drive_rig(rig, frames)
-    if args.fur:                                      # after the rig: hair grows on the cat as posed in frame 1
+    if args.fur:                                      # after the rig: hair grows on the cat as posed in frame 0
         add_fur(cat, sockets.union(*lids.values()))
     setup_scene(cat)
     return cat
@@ -1492,8 +1527,9 @@ def main():
         bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HERE, args.save))
     os.makedirs(args.out, exist_ok=True)
     sc = bpy.context.scene
-    if args.stills:
+    if args.fur:
         grow_hair(sc)
+    if args.stills:
         for f in args.stills:
             sc.frame_set(f)
             sc.render.filepath = os.path.join(args.out, "still_%03d.png" % f)
@@ -1508,39 +1544,77 @@ def main():
 
 
 def grow_hair(sc):
-    """The hair grows on the first frame rendered. Make that frame 1, with a tiny throwaway picture, so a still of
-    any frame gets the same fur as the videos."""
+    """The hair grows on the first frame rendered, and slightly differently on each. Make that always frame 0, with a tiny
+    throwaway picture: then every run has the same fur, whichever frame it starts at, and it cannot shimmer."""
     r, c = sc.render, sc.cycles
     size, samples = r.resolution_percentage, c.samples
-    sc.frame_set(1)
+    sc.frame_set(0)
     r.resolution_percentage, c.samples = 5, 1
     bpy.ops.render.render()
     r.resolution_percentage, c.samples = size, samples
 
 
+def flicks(f, shot=SHOT):
+    """The ear flicks under way at frame f, as (ear, frames since it began)."""
+    return [(side, f - s) for s, side in TWITCHES[shot] if 0 < f - s < len(FLICK) - 1]
+
+
+def twins():
+    """{frame: earlier frame that looks exactly the same}: walk loops repeat, except where the cat blinks, flicks an
+    ear or pauses."""
+    if args.cinematic:                                        # the camera never stands still
+        return {}
+    seen, same = {}, {}
+    for f in range(1, LAST + 1):
+        J = joints_at(f)
+        look = (tuple(round(v, 6) for j in sorted(J) for v in J[j]), blink(f), tuple(flicks(f)))
+        if seen.setdefault(look, f) != f:
+            same[f] = seen[look]
+    return same
+
+
+def borrow(sc):
+    """--pause begins with a plain walk loop. Take its frames from the side view, if that was rendered with the same
+    settings: then its first frame looks the same as ours."""
+    import numpy as np
+    side_view = lambda f: os.path.join(args.out, "loop", "frame_%04d.png" % f)
+    if not os.path.exists(frame(1)):
+        sc.frame_set(1)
+        sc.render.filepath = frame(1)
+        bpy.ops.render.render(write_still=True)
+    if not os.path.exists(side_view(1)) or not whole(side_view(1)):
+        return
+    px = []
+    for path in (frame(1), side_view(1)):
+        im = bpy.data.images.load(path)
+        px.append(np.empty(len(im.pixels), np.float32))
+        im.pixels.foreach_get(px[-1])
+        bpy.data.images.remove(im)
+    if (np.abs(px[0] - px[1]) > 0.04).mean() < 0.0005:
+        for f in range(2, min(WALK, LAST) + 1):
+            if not flicks(f, "loop") and not os.path.exists(frame(f)) and os.path.exists(side_view(f)) and whole(side_view(f)):
+                shutil.copyfile(side_view(f), frame(f))
+
+
 def render_loop(sc):
-    """Render every frame that is not there yet. The hair grows on the first frame rendered, so that is always
-    frame 1: a run that started elsewhere would get slightly different hair, and the fur would shimmer."""
+    """Render every frame that is not there yet, and copy the ones that repeat."""
     for old in glob.glob(os.path.join(args.out, SHOT, "frame_*.png")):
         n = int(old[-8:-4])
-        if not args.resume or n == 1 or n > LAST or not whole(old):
+        if not args.resume or n > LAST or not whole(old):
             os.remove(old)
 
-    extra = lambda f: (blink(f), [f - s for s, _ in TWITCH if 0 < f - s < len(FLICK) - 1])
-
-    def reuse(f):                                             # side view: both walk loops match, but for blink and ears
-        return not args.cinematic and f + WALK <= LAST and extra(f) == extra(f + WALK)
-
-    for f in range(1, LAST + 1):
-        if reuse(f) and os.path.exists(frame(f)):
-            shutil.copyfile(frame(f), frame(f + WALK))
-    copied = {f + WALK for f in range(1, LAST + 1) if reuse(f)}
-    todo = [f for f in range(1, LAST + 1) if f not in copied and not os.path.exists(frame(f))]
+    if args.pause:
+        borrow(sc)
+    same = twins()
+    for f, first in same.items():
+        if os.path.exists(frame(first)):
+            shutil.copyfile(frame(first), frame(f))
+    todo = [f for f in range(1, LAST + 1) if f not in same and not os.path.exists(frame(f))]
 
     def written(s, *_):
-        f = s.frame_current
-        if reuse(f):
-            shutil.copyfile(frame(f), frame(f + WALK))
+        for f, first in same.items():
+            if first == s.frame_current:
+                shutil.copyfile(frame(first), frame(f))
         report("rendering", done=STATUS["done"] + 1, last=time.time())
     bpy.app.handlers.render_write.append(written)
     report("rendering", todo=len(todo), started=time.time())

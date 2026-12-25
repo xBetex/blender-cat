@@ -32,6 +32,8 @@ VIDEOS = [
     dict(key="loop", name="Side view", total=208, minutes=23, file="cat_model_walk", still=27,
          play=[("Play", ""), ("Walk across", "?walk=1")],
          args=["--save", "cat_model_walk.blend"]),
+    dict(key="pause", name="Stop and look", total=416, minutes=42, file="cat_model_pause", still=233,
+         play=[("Play", "?v=pause")], args=["--pause"]),
     dict(key="cinematic", name="Cinematic", total=312, minutes=42, file="cat_model_cinematic", still=60,
          play=[("Play", "?v=cinematic")], args=["--cinematic"]),
 ]
