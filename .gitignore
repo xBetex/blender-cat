@@ -1,0 +1,18 @@
+# The cat model is not ours to share: everything in model/ stays local except its instructions
+model/*
+!model/README.md
+
+# Made from the model: frames, videos, and Blender files (they contain the mesh and its texture)
+renders/
+*.blend
+*.blend1
+*.fbx
+*.obj
+*.mtl
+*.stl
+*.glb
+*.webm
+*.mp4
+
+__pycache__/
+*.pyc

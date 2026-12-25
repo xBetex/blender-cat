@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Cat (Blender)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #00ff00; overflow: hidden; }
+  video { width: 100%; height: 100%; object-fit: contain; display: block; }
+</style>
+</head>
+<body>
+<!-- Looping player for the Blender cat.
+     ?v=cinematic plays the orbiting camera (default: the side view).
+     ?bg=transparent (OBS) or ?bg=RRGGBB; default green for Chroma Key. -->
+<video autoplay loop muted playsinline></video>
+<script>
+  const q = new URLSearchParams(location.search);
+  const cinematic = q.get('v') === 'cinematic';
+  document.title = cinematic ? 'Cat (Blender cinematic)' : 'Cat (Blender)';
+  document.querySelector('video').src =
+    `renders/model/cat_model_${cinematic ? 'cinematic' : 'walk'}_alpha.webm`;
+  const bg = q.get('bg');
+  if (bg) for (const el of [document.documentElement, document.body])
+    el.style.background = bg === 'transparent' ? 'transparent' : '#' + bg;
+</script>
+</body>
+</html>
