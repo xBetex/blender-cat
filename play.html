@@ -13,9 +13,10 @@
 </head>
 <body>
 <!-- Looping player for the Blender cat.
-     ?v=cinematic plays the camera that circles the cat; with &camera=swing it swings in front of it, with &camera=back it
-     goes round and comes back. ?v=pause plays the clip in which the cat stops, ?v=sit the one in which it sits
-     down (default: the side view).
+     ?v=cinematic plays the camera that swings in front of the cat; with &camera=back the one that goes round and comes
+     back, with &camera=circle the one that circles it (without camera=: the first of these that is rendered).
+     ?v=pause plays the clip in which the cat stops, ?v=sit the one in which it sits down. Default: the side view, or
+     while that isn't rendered the clip in which the cat stops, which begins with the same walk.
      ?cat=gray, gray-tabby or ginger plays another cat, if its videos are rendered (default: the brown one).
      ?walk=1 lets the side view walk across the window now and then. Click the window to call it at once.
          &size=50   how tall its picture is, in % of the window
@@ -33,23 +34,29 @@
   const shot = ['cinematic', 'pause', 'sit'].includes(q.get('v')) ? q.get('v') : 'walk';
   const walk = shot === 'walk' && q.get('walk') === '1';
   const video = document.querySelector('video');
-  const cat = ['gray', 'gray-tabby', 'ginger'].includes(q.get('cat')) ? q.get('cat') : 'model';
-  const camera = shot === 'cinematic' && ['swing', 'back'].includes(q.get('camera')) ? '_' + q.get('camera') : '';
-  const file = `renders/${cat}/cat_model_${shot}${camera}_alpha.webm`;
+  const coat = (q.get('cat') || 'brown').toLowerCase(), cat = coat === 'brown' ? 'model' : coat;
+  const all = ['swing', 'back', 'circle'], cameras = all.includes(q.get('camera')) ? [q.get('camera')] : all;
+  const shots = { walk: walk ? ['walk'] : ['walk', 'pause'],         // play the first one that is there
+                  cinematic: cameras.map(name => name === 'circle' ? 'cinematic' : 'cinematic_' + name) }[shot] || [shot];
+  const file = name => `renders/${cat}/cat_model_${name}_alpha.webm`;
   document.title = walk ? 'Cat (Blender walk)' : shot === 'walk' ? 'Cat (Blender)' : `Cat (Blender ${shot})`;
   const bg = q.get('bg');
   if (bg) for (const el of [document.documentElement, document.body])
     el.style.background = bg === 'transparent' ? 'transparent' : '#' + bg;
 
-  const missing = () => {
+  const say = text => {
     const note = document.querySelector('p');
-    note.textContent = `Can't play ${file}. If it isn't there yet, make it with render_ui.pyw (README.md explains how), ` +
-      'then reload this page.';
+    note.textContent = text;
     note.hidden = false;
     video.hidden = true;
   };
-  if (!walk) video.onerror = missing;
-  video.src = file;
+  const missing = () => say(`Can't play ${file(shots[0])}. If it isn't there yet, make it with render_ui.pyw (README.md ` +
+    'explains how), then reload this page.');
+  const play = (name, ...others) => {
+    video.onerror = () => others.length ? play(...others) : missing();
+    video.src = file(name);
+    video.play().catch(() => {});                  // onerror deals with the reason
+  };
   // How long the steps are in each video: rig_model.py writes it next to the video. These are for videos without that note.
   const strides = { walk: { step: 0.00385 }, pause: { step: 0.00385, stop: [8, 76], start: [218, 286] },
                     sit: { step: 0.00385, stop: [8, 76], start: [300, 364] } };
@@ -59,8 +66,10 @@
     note.onload = note.onerror = done;
     document.head.append(note);
   });
-  if (walk) Promise.all(['walk', 'pause', 'sit', 'cinematic_swing'].map(measured)).then(stroll);
-  else video.play().catch(() => {});               // missing() gives the reason
+  if (!['brown', 'gray', 'gray-tabby', 'ginger'].includes(coat))
+    say(`There is no cat called "${coat}". Choose brown, gray, gray-tabby or ginger: for example ?cat=gray`);
+  else if (walk) Promise.all(['walk', 'pause', 'sit', 'cinematic_swing'].map(measured)).then(stroll);
+  else play(...shots);
 
   // The cat walks in place in the videos, so its standing paws slide back by `step` of the picture's width per frame.
   // Moving the picture on by the same step keeps them still on the floor. Video and position are drawn together, once
@@ -83,8 +92,9 @@
     const eased = (a, b, t) => { const u = Math.min(1, Math.max(0, (t - a) / (b - a)));
                                  return (b - a) * (u ** 3 - u ** 4 / 2) + Math.max(0, t - b); };
     const stopping = ({ step, stop, start }) => t => step * (t - eased(...stop, t) + eased(...start, t));
+    video.src = file('walk');
     const second = video.cloneNode();
-    const tape = name => Object.assign(video.cloneNode(), { src: `renders/${cat}/cat_model_${name}_alpha.webm` });
+    const tape = name => Object.assign(video.cloneNode(), { src: file(name) });
     const pauses = [tape('pause'), tape('pause')], sits = [tape('sit')];
     const cinema = strides.cinematic ? [tape('cinematic_swing')] : [];     // older ones don't begin and end at the side view
     const clips = {

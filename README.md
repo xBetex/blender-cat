@@ -49,7 +49,8 @@ It makes four videos of each cat, each with a transparent background and with a 
 
 **On Windows**, double-click `render_ui.pyw`. Choose a cat, then ask for a video, a quick preview of it (a few minutes, half
 size) or four test pictures (about a minute). One thing renders at a time and the rest waits in line. The window shows the
-progress, the time left and the newest frame, and can stop, continue and play. It needs
+progress, the time left and the newest frame, and can stop, continue and play. **Free up space** deletes the single frames of
+finished videos (some 200 MB each), after asking, and leaves those a render can still use. The window needs
 [Python 3](https://www.python.org/downloads/); `pip install pillow` is optional and makes the pictures smoother.
 
 **Or from a terminal** in this folder:
@@ -78,13 +79,13 @@ begins and ends at the side view. Render them with the same options, or the cat 
 
 ## Play them
 
-`play.html` loops the side view on green. Add these to its address, joined with `&`:
+`play.html` loops the side view on green; while that isn't rendered, the stop and look. Add these to its address, joined with `&`:
 
 | | |
 |---|---|
 | `?cat=gray` | another cat: `gray`, `gray-tabby` or `ginger` (default: the brown one) |
-| `?v=cinematic` | the camera that circles the cat |
-| `?v=cinematic&camera=swing` | the one that swings in front of it; `camera=back`: the one that goes round and comes back |
+| `?v=cinematic` | the camera that swings in front of the cat, or if that isn't rendered one of the other two |
+| `?v=cinematic&camera=back` | the one that goes round and comes back; `camera=circle`: the one that circles it; `camera=swing`: only the one in front |
 | `?v=pause` | the clip in which the cat stops and looks |
 | `?v=sit` | the clip in which it sits down |
 | `?walk=1` | the cat walks across the window now and then. Sometimes it stops or sits down to look at you, or the camera swings around it. Click the window to call it |

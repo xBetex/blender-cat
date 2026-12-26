@@ -15,6 +15,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import tkinter as tk
@@ -136,6 +137,40 @@ def look(cat, v, orbit):
 
 def shot_file(v, orbit):
     return shot(v["key"], orbit).replace(v["key"], v["file"], 1)
+
+
+def alike(a, b):
+    """The same cat in the same picture? The clean-up only changes the last trace of grain."""
+    return {**a, "clean": 0} == {**b, "clean": 0}
+
+
+def weight(files):
+    return sum(os.path.getsize(f) for f in files)
+
+
+def size(n):
+    return f"{n / 2 ** 20:.0f} MB" if n < 1000 * 2 ** 20 else f"{n / 2 ** 30:.1f} GB"
+
+
+def spare(version):
+    """The single frames of all cats, as two lists of (cat, video, camera, frames): those of finished videos, and those a render
+    can still use: to go on, to make its videos, or to take the walk from."""
+    free, keep = [], []
+    for cat in CATS:
+        for v in VIDEOS:
+            walks = {k: look(cat, VIDEO[k], "swing") for k in WALKS} if v["key"] in WALKS else {}
+            for orbit in ORBITS if v["key"] == "cinematic" else ("swing",):
+                s, at = look(cat, v, orbit), os.path.join(folder(cat), shot(v["key"], orbit))
+                if not s["ready"]:
+                    continue
+                files = [os.path.join(at, name) for name in os.listdir(at)]
+                lends = s["look"].get("version") == version and any(
+                    o["stage"] != "done" or not alike(o["look"], s["look"]) for o in walks.values())
+                videos = [os.path.join(folder(cat), shot_file(v, orbit) + end) for end in ("_alpha.webm", "_green.mp4")]
+                done = s["stage"] == "done" and all(modified(f) >= modified(s["frame"]) and os.path.getsize(f) for f in videos)
+                only = all(re.fullmatch(r"frame_\d{4}\.png", os.path.basename(f)) for f in files)
+                (free if done and only and not lends else keep).append((cat, v, orbit, files))
+    return free, keep
 
 
 def running():
@@ -334,8 +369,8 @@ class Card(Box):
                     orbit=orbit or self.app.orbit.get())
 
     def fits(self, s):
-        """Was it made with the cat's present look and the quality chosen in this window?"""
-        return s["look"].get("version") == self.app.version and s["look"].get("clean") == self.app.clean.get()
+        """Was it made with the cat's present look, and at least the quality chosen in this window?"""
+        return s["look"].get("version") == self.app.version and s["look"].get("clean") in (self.app.clean.get(), "fine")
 
     def kind(self, s=None):
         """What the main button would do."""
@@ -350,14 +385,14 @@ class Card(Box):
             s.update(stage="building", ready=0)                             # Blender is still starting up
         stage, n, total = s["stage"], s["ready"], s["total"]
         self.live = stage in LIVE
-        side = app.cards[0].state["look"]
+        side = app.cards[0].state
         if self.live:
             text = says(s)
         elif stage == "done":
             text = f"Finished {clock(s['video'])}"
             if s["look"].get("version") != app.version:
                 text += ".  Made before the cat's last change"
-            elif self.v["key"] in ("pause", "sit") and s["look"] != side:
+            elif self.v["key"] in ("pause", "sit") and side["stage"] == "done" and not alike(s["look"], side["look"]):
                 text += ".  Doesn't match the side view, which it is joined to"
         elif stage == "partial":
             text = f"{n} of {total} frames ready" + ("" if self.kind() == "resume" else ", made before the cat's last change")
@@ -385,7 +420,8 @@ class Card(Box):
             self.play[1].config(state="normal" if os.path.exists(note) else "disabled")
         at, key = folder(app.cat.get()), self.v["key"]
         tried = shot(key, app.orbit.get()) + "_pictures"
-        choices = [os.path.join(at, shot(key, app.orbit.get()), "frame_%04d.png" % self.v["still"]), s["frame"], os.path.join(at, tried, "frame_0003.png")]
+        choices = [os.path.join(at, shot(key, app.orbit.get()), "frame_%04d.png" % self.v["still"]), s["frame"],
+                   os.path.join(at, shot_file(self.v, app.orbit.get()) + "_still.png"), os.path.join(at, tried, "frame_0003.png")]
         self.show(s["frame"] if self.live else next((f for f in choices if f and os.path.exists(f)), None))
 
     def act(self):
@@ -469,8 +505,11 @@ class App:
         self.strip = tk.Frame(root, bg=BG)                                  # what is being made, and what waits
         self.strip.pack(fill="x", padx=z(14))
         self.listed = None
-        self.note = self.label(root, "", 9, SOFT)
-        self.note.pack(side="bottom", fill="x", padx=z(16), pady=z(8))
+        foot = tk.Frame(root, bg=BG)
+        foot.pack(side="bottom", fill="x", padx=z(16), pady=z(8))
+        self.free = self.button(foot, "Free up space", self.free_space, side="right", size=9)
+        self.note = self.label(foot, "", 9, SOFT)
+        self.note.pack(side="left", fill="x", expand=True)
         self.note.bind("<Configure>", lambda e: self.note.config(wraplength=e.width))
         body = tk.Frame(root, bg=BG)
         body.pack(fill="both", expand=True, pady=(z(4), 0))
@@ -567,7 +606,7 @@ class App:
         if any(j["key"] in others and (j["cat"], j["clean"]) == (job["cat"], job["clean"]) for j in before):
             return True
         made = [look(job["cat"], VIDEO[k], job["orbit"]) for k in others]
-        return any(s["stage"] in ("done", "unmade") and (s["look"].get("version"), s["look"].get("clean")) == (self.version, job["clean"])
+        return any(s["ready"] == s["total"] and (s["look"].get("version"), s["look"].get("clean")) == (self.version, job["clean"])
                    for s in made)
 
     def minutes(self, job, before=()):
@@ -624,7 +663,7 @@ class App:
             self.go()
             return
         if not jobs:
-            self.say(f"These videos of the {cat} cat are finished with this quality, or on their way.")
+            self.say(f"These videos of the {cat} cat are finished, or on their way.")
             self.tick(again=False)
             return
         times = [self.minutes(j, jobs[:n]) for n, j in enumerate(jobs)]
@@ -633,6 +672,43 @@ class App:
                 + f"\n\nTogether about {about(sum(times))}, at {CLEAN[self.clean.get()].lower()} quality. The current "
                 "videos stay in place until the new ones are ready.", parent=self.root):
             self.ask(*jobs, start_all=True)
+
+    def free_space(self):
+        """Delete the single frames of finished videos, after asking. A folder is renamed first: then its frames go all or not at all."""
+        def sweep():
+            for path in glob.glob(os.path.join(opt.dir, "*", "*.freed")):
+                shutil.rmtree(path, ignore_errors=True)
+        name = lambda cat, v, orbit: called(dict(cat=cat, key=v["key"], kind="render", orbit=orbit))
+        listed = lambda some: "\n".join(f"•  {name(*what)}, {size(weight(files))}" for *what, files in some)
+        sweep()                                     # what an interrupted clean-up left behind
+        free, keep = spare(self.version)
+        kept = "\n\nThese stay, because a render can still use them:\n\n" + listed(keep) if keep else ""
+        if not free:
+            messagebox.showinfo("Free up space", "There is nothing to free up." + kept, parent=self.root)
+            return
+        if not messagebox.askokcancel("Free up space", f"Delete the single frames of these finished videos?\n\n{listed(free)}\n\n"
+                                      f"Together {size(sum(weight(f[-1]) for f in free))}. The videos stay, and play as before. This can't be "
+                                      "undone: without its frames, a video can only be changed by rendering it again." + kept,
+                                      icon="warning", default="cancel", parent=self.root):
+            return
+        if self.busy():
+            self.say("A render has started, so nothing was deleted. Try again when it is finished.")
+        else:
+            gone, stuck = 0, []
+            self.root.config(cursor="watch")
+            self.root.update_idletasks()
+            for cat, v, orbit, files in free:
+                at, much = os.path.join(folder(cat), shot(v["key"], orbit)), weight(files)
+                try:                                # one picture stays, for the card
+                    shutil.copyfile(os.path.join(at, "frame_%04d.png" % v["still"]), os.path.join(folder(cat), shot_file(v, orbit) + "_still.png"))
+                    os.rename(at, at + ".freed")
+                    gone += much
+                except OSError:                     # another program has one of the frames open
+                    stuck.append(name(cat, v, orbit))
+            sweep()
+            self.root.config(cursor="")
+            self.say((f"Freed {size(gone)}. " if gone else "") + (f"Open in another program, so left alone: {', '.join(stuck)}." if stuck else ""))
+        self.tick(again=False)
 
     def busy(self):
         return bool(self.proc or running() or any(s["stage"] in LIVE for s in previews()))
@@ -693,7 +769,7 @@ class App:
         self.root.destroy()
 
     def open_player(self, page):
-        camera = f"camera={self.orbit.get()}" if page == "v=cinematic" and self.orbit.get() != "circle" else ""
+        camera = f"camera={self.orbit.get()}" if page == "v=cinematic" else ""
         query = "&".join(part for part in (page, camera, f"cat={self.cat.get()}" if self.cat.get() != "brown" else "") if part)
         url = "file:///" + os.path.join(HERE, "play.html").replace("\\", "/") + (f"?{query}" if query else "")
         for root in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")):
@@ -775,6 +851,7 @@ class App:
         elif self.proc:
             now = called(self.job), "Starting Blender…", None
         self.list_queue(now)
+        self.free.config(state="disabled" if now else "normal")
         self.root.title((f"{int(100 * now[2]['ready'] / now[2]['total'])}% " if now and now[2] else "") + (f"{now[0]} · " if now else "") + "Cat render")
         self.note.config(text=self.message or ("You can close this window and the render keeps going. While it is open, it keeps the PC awake "
                                                "and starts what is next in line." if now else "One thing renders at a time. Ask for more and "
