@@ -95,7 +95,7 @@ ap.add_argument("--green", type=colour, default="00ff00", help="chroma-key colou
 ap.add_argument("--no-encode", action="store_true", help="--render: leave the PNG frames, make no videos")
 ap.add_argument("--encode-only", action="store_true", help="only make the videos from frames already rendered")
 ap.add_argument("--frames", type=count, default=0, help="quick test: render only the first N frames, into "
-                "loop_test or cinematic_test, so the finished frames and videos stay untouched")
+                "loop_test, pause_test or cinematic_test, so the finished frames and videos stay untouched")
 ap.add_argument("--resume", action="store_true", help="--render: keep the frames already there, render the missing")
 ap.add_argument("--ffmpeg", default="", help="path to ffmpeg (default: PATH, then C:\\ffmpeg\\bin)")
 args = ap.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
@@ -144,6 +144,58 @@ if args.frames:
 if max(args.stills, default=0) > TOTAL:
     stop(f"--stills: this video has frames 1 to {TOTAL}")
 
+# ---------------------------------------------------------------- proportions
+# The sculpted cat is a barrel on short legs: its trunk takes 60 % of its height, on a lean cat it is 50 %.
+LONGER = 1.4                # added to the trunk between the front and back legs (mesh units: 5.5 cm)
+TRUNK = (-1.0, 2.1)         # where the length is added
+RISE = [(-3.0, 0.6), (-1.2, 0.66), (0.2, 0.7), (1.7, 0.92), (3.6, 0.9)]                 # how far the belly line goes up, by u
+BACK = [(-1.9, 0.0), (-1.1, 0.06), (0.2, -0.04), (2.0, 0.2), (3.0, 0.14), (3.9, 0.04)]  # and the line of the back
+SLIM = [(-3.6, 0.12), (-0.8, 0.12), (1.2, 0.22), (2.6, 0.10), (3.6, 0.06), (4.2, 0.0)]  # share of the width taken off
+CHEST = 0.32                # how much of the chest in front of the legs goes
+NECK = 0.36                 # the neck is carried this much lower and further forward than sculpted (radians)
+HEAD = 1.0                  # size of the head
+
+
+def table(rows, at):
+    """A value between the rows of a table (place, value), its corners rounded."""
+    return sum(between(rows, at + d) for d in (-0.4, -0.2, 0.0, 0.2, 0.4)) / 5
+
+
+def between(rows, at):
+    if at <= rows[0][0]:
+        return rows[0][1]
+    for (a, x), (b, y) in zip(rows, rows[1:]):
+        if at <= b:
+            return x + (y - x) * (at - a) / (b - a)
+    return rows[-1][1]
+
+
+def smooth(a, b, v):
+    """0 up to a, 1 from b on, eased in between (a > b falls instead)."""
+    t = max(0.0, min(1.0, (v - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+
+
+def longer(u):
+    """Everything behind the trunk moves back."""
+    t = max(0.0, min(1.0, (u - TRUNK[0]) / (TRUNK[1] - TRUNK[0])))
+    return u + LONGER * (t + t * t * (3 - 2 * t)) / 2
+
+
+def reshape(u, z, x=0.0):
+    """Where a point of the sculpted cat lies on the lean one. The paws and the head stay where they are;
+    between them the belly goes up, so the legs get longer and the trunk shallower."""
+    hind = smooth(0.5, 2.2, u)
+    low, belly, back = 0.7 + 0.5 * hind, 2.75 + 0.5 * hind, 6.15
+    at = z + (5.15 - z) * smooth(3.4, 4.3, u) * smooth(3.9, 4.5, z)                     # the tail moves in one piece
+    up = sum(max(0.0, min((k - low) / (belly - low), (back - k) / (back - belly)))
+             for k in (at - 0.3, at - 0.1, at + 0.1, at + 0.3)) / 4
+    trunk = smooth(1.6, 3.2, z) * (1 - smooth(5.3, 6.0, z) * smooth(-2.0, -2.8, u))
+    front = CHEST * max(0.0, -2.2 - u) * smooth(2.4, 3.3, z) * smooth(5.9, 5.3, z)
+    up = table(RISE, u) * up + table(BACK, u) * smooth(3.4, 6.0, at)
+    return longer(u) + front, z + up, x * (1 - table(SLIM, u) * trunk)
+
+
 # ---------------------------------------------------------------- landmarks (mesh units: y forward is -, z up, x side)
 FORE = dict(scap=(-1.65, 5.8, 0.85), shoulder=(-2.5, 4.25, 1.0), elbow=(-1.95, 2.7, 0.85),
             wrist=(-2.12, 0.85, 0.9), ankle=(-2.25, 0.42, 0.9), toe=(-2.88, 0.14, 0.88))
@@ -157,6 +209,11 @@ TAIL = [(3.7, 5.35), (4.1, 5.22), (4.6, 5.17), (5.1, 5.07), (5.6, 4.93), (6.1, 4
         (7.1, 4.76), (7.6, 4.73), (8.1, 4.71), (8.65, 4.68)]
 EAR = dict(base=(-3.3, 7.72, 0.72), tip=(-3.28, 8.5, 1.1))
 PIVOT = (0.2, 4.9)
+FORE, HIND = ({k: reshape(*p) for k, p in leg.items()} for leg in (FORE, HIND))
+SPINE = {k: reshape(*p)[:2] for k, p in SPINE.items()}
+SOLE = {k: tuple(reshape(*p)[:2] for p in line) for k, line in SOLE.items()}
+TAIL = [reshape(*p)[:2] for p in TAIL]
+PIVOT = reshape(*PIVOT)[:2]
 
 LEGS = [  # name, catrig key, kind, mesh side (+x = near the camera)
     ("fr", "nearFore", "fore", 1), ("fl", "farFore", "fore", -1),
@@ -165,7 +222,7 @@ LEGS = [  # name, catrig key, kind, mesh side (+x = near the camera)
 
 
 def W3(u, z, x=0.0):
-    """mesh (y, z, x) -> Blender world: X forward-negative like build_cat, -Y toward the camera."""
+    """mesh (y, z, x) -> Blender world: forward is -X, up +Z, and -Y is toward the camera."""
     return Vector((u * SM, -x * SM, z * SM))
 
 
@@ -274,7 +331,7 @@ def pose_joints(phase, t=None, straight=False):
     # head and neck: steadied against the pitch, a slight nod
     nod = pace * 0.025 * math.sin(phase * 2 + 1.0)
     hv = ((c["head"]["y"] - HEAD0[1]) * K * 0.5)
-    neck_v = rot(sub(uv(SPINE["headj"]), uv(SPINE["neck"])), da * 0.25 - 0.15)   # carry the neck a little lower
+    neck_v = rot(sub(uv(SPINE["headj"]), uv(SPINE["neck"])), da * 0.25 - NECK)
     # looking around: a slow, uneven side-to-side turn with a soft bounce on each step.
     # Every frequency is a multiple of 0.5 per stride, so it repeats exactly over the 2-stride loop.
     look = 0.75 * math.sin(phase * 0.5 + 0.3) + 0.35 * math.sin(phase * 1.5 + 1.1)
@@ -393,10 +450,62 @@ def import_model():
     return ob
 
 
-def smooth(a, b, v):
-    """0 up to a, 1 from b on, eased in between (a > b falls instead)."""
-    t = max(0.0, min(1.0, (v - a) / (b - a)))
-    return t * t * (3 - 2 * t)
+# ---------------------------------------------------------------- face
+# The sculpted mouth is an arch with its corners down, which looks grumpy. Per half-width: the height of the upper lip's
+# edge, and where it goes instead (mesh units): down from the nose, then nearly level. Corners that turn up look like a smile.
+LIP = [(0.0, 6.655, 6.62), (0.1, 6.625, 6.56), (0.2, 6.565, 6.50), (0.3, 6.505, 6.445), (0.35, 6.465, 6.415),
+       (0.4, 6.39, 6.38), (0.45, 6.26, 6.34)]
+# The sculpted face is flat. Each line lifts (or sinks) a soft round patch on both sides: centre (u, z, half-width),
+# radius, height along the skin.
+RELIEF = [
+    ((-4.88, 6.70, 0.20), 0.30, 0.085),         # whisker pads
+    ((-4.80, 6.28, 0.0), 0.32, 0.07),           # chin
+    ((-3.75, 6.55, 0.95), 0.75, 0.16),          # cheeks
+    ((-4.15, 7.80, 0.42), 0.34, 0.07),          # brows
+    ((-4.55, 6.98, 0.34), 0.26, -0.07),         # hollows beside the nose
+]
+MUZZLE = 0.13                                   # and the whole muzzle comes this much further forward
+
+
+def lip(x, new=True):
+    """Height of the upper lip's edge at half-width x, after lift_mouth (or before)."""
+    x, k = min(abs(x), LIP[-1][0]), 2 if new else 1
+    for a, b in zip(LIP, LIP[1:]):
+        if x <= b[0]:
+            return a[k] + (b[k] - a[k]) * (x - a[0]) / (b[0] - a[0])
+
+
+def sculpt_face(cat):
+    """Give the face more relief and a calm mouth. The eyes and lids stay as they are."""
+    moved = []
+    for v in cat.data.vertices:
+        u, z, x = v.co.x / SM, v.co.z / SM, abs(v.co.y) / SM
+        if u > -2.6 or z < 5.6:
+            continue
+        old, n = lip(x, new=False), v.normal
+        near = smooth(0.55, 0.0, z - old) if z > old else smooth(0.5, 0.0, old - z)
+        dz = (lip(x) - old) * near * smooth(0.85, 0.45, x) * smooth(-3.8, -4.35, u)
+        eye = math.dist((u, z, x), EYE_C)
+        free = smooth(EYE_R + 0.1, EYE_R + 0.4, eye)
+        out = sum(h * smooth(r, 0.0, math.dist((u, z, x), c)) for c, r, h in RELIEF) * free
+        ahead = -MUZZLE * smooth(-4.1, -4.85, u) * smooth(5.9, 6.35, z) * smooth(7.5, 7.0, z) * free
+        moved.append((v, Vector((ahead, 0, dz)) + n * out))
+    for v, by in moved:                                           # afterwards: every step above needs the old shape
+        v.co += by * SM
+
+
+def nose_pad(co):
+    """1 on the bare nose leather, 0 on the fur around it."""
+    u, z, x = co.x / SM, co.z / SM, abs(co.y) / SM
+    wide = 0.05 + 0.17 * smooth(6.86, 6.94, z)
+    return smooth(6.85, 6.88, z) * smooth(7.075, 7.045, z) * smooth(wide + 0.02, wide - 0.015, x) * smooth(-4.78, -4.84, u)
+
+
+def lips(co):
+    """1 on the dark line of the mouth, 0 away from it."""
+    u, z, x = co.x / SM, co.z / SM, abs(co.y) / SM
+    below = lip(x) - z
+    return smooth(-0.03, 0.0, below) * smooth(0.13, 0.08, below) * smooth(0.5, 0.45, x) * smooth(-4.2, -4.3, u)
 
 
 def tune_coat(cat, lids):
@@ -431,8 +540,10 @@ def tune_coat(cat, lids):
     skin.balance()
     hollow = ear_inside(cat)
     tune = []
+    was = me.attributes["sculpted"].data
     for v in me.vertices:
-        u, z, side = v.co.x / SM, v.co.z / SM, 1 if v.co.y < 0 else -1
+        u, z, x = was[v.index].vector
+        x, side = abs(x), 1 if x > 0 else -1
         inner = smooth(0.0, 0.5, v.normal.y * side)               # faces the other leg
         under = smooth(0.1, 0.6, -v.normal.z) * smooth(2.4, 3.0, z)
         more = max(inner, under) * smooth(1.2, 2.0, u) * smooth(5.1, 4.3, z) * smooth(0.3, 0.9, z)
@@ -445,11 +556,23 @@ def tune_coat(cat, lids):
             more = 0.35 * ear * (1 - wisp) + wisp * min(20.0, max(0.0, 0.32 / max(lum[v.index], 0.01) - 1))
         if u > 7.0 and z > 4.0:                                   # a tabby's dark tail tip
             more = -TAIL_TIP[args.coat] * smooth(7.35, 8.0, u)
+        if u < -4.2 and 6.0 < z < 6.9 and x < 0.55:               # the mouth line ends before it turns down
+            fade = max(smooth(0.31, 0.39, x), smooth(0.06, 0.12, lip(x) - z)) * smooth(0.25, 0.18, abs(lip(x) - 0.05 - z))
+            more = fade * min(30.0, max(0.0, 0.3 / max(lum[v.index], 0.008) - 1))
+            if z > lip(x) + 0.01:                                 # and a fine line runs up from it to the nose
+                more = -0.7 * smooth(0.022, 0.006, x)
+        if u < -3.6 and z > 5.9:                                  # a tabby's paler muzzle, chin and eye surrounds,
+            eye = math.dist((u, z, x), EYE_C) - EYE_R             # brightened in proportion, so the markings stay
+            pads = smooth(6.90, 6.78, z) * smooth(-4.45, -4.75, u) * smooth(0.03, 0.08, x) * (z > lip(x))
+            chin = smooth(lip(x) - 0.12, lip(x) - 0.2, z) * smooth(-4.2, -4.5, u)
+            more += 0.45 * pads + 0.35 * chin + 0.55 * smooth(0.05, 0.10, eye) * smooth(0.24, 0.12, eye)
         ring = 0.0
         if far[v.index] < 0.16:
             around = coat.find_n(v.co, 8)
             ring = smooth(0.16, 0.06, far[v.index]) * max(0.0, sum(lum[i] for _, i, _ in around) / 8 - lum[v.index])
         tune.append((more, ring))
+    pad = me.attributes.new("nose", "FLOAT", "POINT")
+    pad.data.foreach_set("value", [nose_pad(v.co) for v in me.vertices])
     act = me.uv_layers.active_index
     layer = me.uv_layers.new(name="Tune", do_init=False)
     for lp in me.loops:
@@ -468,6 +591,7 @@ COATS = {
                (0.3, (194, 158, 124)), (0.5, (226, 208, 188))],
 }
 TAIL_TIP = dict(brown=0.62, ginger=0.3)         # how much darker the tip of the tail is
+NOSE = dict(brown=(114, 80, 72), ginger=(176, 116, 100))
 
 
 def coat_color(nt, eye_rim=False):
@@ -519,7 +643,22 @@ def coat_material():
     nt = m.node_tree
     bs = nt.nodes["Principled BSDF"]
     col, tex = coat_color(nt, eye_rim=True)
-    nt.links.new(col, bs.inputs["Base Color"])
+    # the nose is bare leather: its own colour, with the texture's light and dark
+    pad = nt.nodes.new("ShaderNodeAttribute")
+    pad.attribute_name = "nose"
+    shade = nt.nodes.new("ShaderNodeValToRGB")
+    lum = nt.nodes.new("ShaderNodeRGBToBW")
+    nt.links.new(tex.outputs["Color"], lum.inputs["Color"])
+    nt.links.new(lum.outputs["Val"], shade.inputs["Fac"])
+    for e, (pos, c) in zip(shade.color_ramp.elements, ((0.01, (20, 12, 11)), (0.22, NOSE[args.coat]))):
+        e.position = pos
+        e.color = tuple((v / 255) ** 2.2 for v in c) + (1.0,)
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    nt.links.new(pad.outputs["Fac"], mix.inputs["Factor"])
+    nt.links.new(col, mix.inputs["A"])
+    nt.links.new(shade.outputs["Color"], mix.inputs["B"])
+    nt.links.new(next(o for o in mix.outputs if o.type == "RGBA"), bs.inputs["Base Color"])
     # fur-like response: matte, soft sheen at grazing angles, a little light under the surface
     bs.inputs["Roughness"].default_value = 0.78
     for name, val in (("Sheen Weight", 0.22), ("Sheen Roughness", 0.5), ("Subsurface Weight", 0.06),
@@ -576,12 +715,19 @@ FUR_LAY = [
     ("shin", (-0.35, 0, -0.70), 0.36),              # legs and paws that slope forward: down toward the toes
     ("tail", (0.85, 0, -0.12), 0.27),               # the tail, straight when it is combed: along it, a little flatter
     ("brow", (0.45, 0, 0.55), 0.34),                # forehead: up and over
+    ("crown", (0.80, 0, -0.10), 0.27),              # between the ears: flat and dense, or the skin shows from behind
     ("cheek", (0.40, 0, -0.12), 0.36),              # face below the eyes: back along the cheek
     ("ear", (0.14, 0, 0.66), 0.30),                 # outside of the ears: short, up toward the tip
     ("tuft_near", (-0.16, -0.52, 0.32), 0.20),      # inside the ears: long wisps from the inner edge, outward and up
     ("tuft_far", (-0.16, 0.52, 0.32), 0.20),
+    ("bridge", (0.45, 0, 0.45), 0.40),              # from the nose up between the eyes: very short, like all of the face
+    ("muzzle_near", (0.28, -0.50, -0.12), 0.40),    # muzzle: outward from the nose
+    ("muzzle_far", (0.28, 0.50, -0.12), 0.40),
+    ("chin", (0.32, 0, -0.55), 0.40),
 ]
-FUR_THICK = {"ear": 2.5, "tuft_near": 1.6, "tuft_far": 1.6}      # hairs per area, against 1 on the body
+FACE = ("bridge", "muzzle_near", "muzzle_far", "chin")
+FUR_THICK = {"crown": 2.5, "ear": 2.5, "tuft_near": 1.6, "tuft_far": 1.6, **dict.fromkeys(FACE, 6)}      # hairs per area, against 1 on the body
+FUR_FINE = dict.fromkeys(FACE, 0.45)                             # strand width, against 1 on the body
 FUR_CLUMP = {"tuft_near": 0.45, "tuft_far": 0.45}
 
 
@@ -641,18 +787,22 @@ def fur_maps(cat, bare=()):
     for i in bare:
         eyes.insert(cat.data.vertices[i].co, i)
     eyes.balance()
+    was = cat.data.attributes["sculpted"].data
     for v in cat.data.vertices:
-        u, z, x = v.co.x / SM, v.co.z / SM, abs(v.co.y) / SM
-        d, L = 1.0, 0.68
+        u, z, x = was[v.index].vector
+        x = abs(x)
+        d, L = 1.0, 0.52
         on_tail = smooth(3.8, 4.5, u) if z > 4.0 else 0.0
         if on_tail:                                               # fuller in the middle, slim toward the tip
-            along = (u - TAIL[0][0]) / (TAIL[-1][0] - TAIL[0][0])
-            L += (0.62 + 0.2 * smooth(0.0, 0.4, along) - 0.4 * smooth(0.55, 1.0, along) - L) * on_tail
+            along = (longer(u) - TAIL[0][0]) / (TAIL[-1][0] - TAIL[0][0])
+            L += (0.52 + 0.2 * smooth(0.0, 0.4, along) - 0.36 * smooth(0.55, 1.0, along) - L) * on_tail
         elif u < -2.6 and z > 5.9:                                # head: longer cheeks, short toward the face
-            L = 0.24 + 0.36 * smooth(-4.3, -2.8, u)
+            L = 0.22 + 0.28 * smooth(-4.3, -2.8, u)
             brow = smooth(7.35, 7.6, z)                           # fur starts further forward above the eyes
-            d = smooth(-4.45 - 0.1 * brow, -3.95 - 0.4 * brow, u)  # bare nose and muzzle (painted fur)
-            L += (0.2 - L) * smooth(7.35, 7.7, z) * smooth(-2.7, -3.3, u)          # short on the crown
+            d = smooth(-4.45 - 0.1 * brow, -3.95 - 0.4 * brow, u)
+            face = 1 - d                                          # in front of that: the face's own fine fur
+            L += (0.075 - L) * face
+            L += (0.3 - L) * smooth(7.35, 7.7, z) * smooth(-2.7, -3.3, u)          # short on the crown
             ear = max(smooth(0.3, 0.72, x) * smooth(7.6, 7.85, z), smooth(8.0, 8.2, z))
             inside = ear * smooth(0.15, 0.5, max(hollow.get(v.index, 0.0), -0.6 * v.normal.x))
             L += (0.14 - L) * ear                                 # short on the ears
@@ -665,17 +815,30 @@ def fur_maps(cat, bare=()):
                 dens["tuft_near" if side > 0 else "tuft_far"][v.index] = wisp
                 L += (0.7 - 0.35 * smooth(7.8, 8.3, z) - L) * wisp
             d *= (1 - ear) * (1 - smooth(0.3, 0.7, hollow.get(v.index, 0.0)))
-            d *= smooth(0.03, 0.13, eyes.find(v.co)[2] / SM)      # and stays off the eyelids
+            off = smooth(0.03, 0.13, eyes.find(v.co)[2] / SM)     # and stays off the eyelids
+            d *= off
+            face *= off * (1 - nose_pad(v.co)) * (1 - lips(v.co))
+            if face > 0.01 and v.index not in bare:
+                n = slope[v.index]
+                up = smooth(0.15, 0.5, n.z) * smooth(6.95, 7.1, z)
+                down = smooth(0.0, 0.4, -n.z) * smooth(lip(x), lip(x) - 0.15, z)
+                near = smooth(-0.06, 0.06, -v.co.y / SM)
+                for name, part in (("bridge", up), ("chin", down), ("muzzle_near", (1 - up - down) * near),
+                                   ("muzzle_far", (1 - up - down) * (1 - near))):
+                    if face * part > 0.01:
+                        dens[name][v.index] = face * part
         elif z < 2.6:                                             # legs, down to nearly bare paws
-            L = 0.2 + 0.5 * smooth(0.5, 2.6, z)
+            L = 0.18 + 0.32 * smooth(0.5, 2.6, z)
             d = smooth(0.05, 0.3, z)
         elif u < -2.2 and z < 5.9:                                # chest ruff
-            L = 1.0
+            L = 0.62
         elif z < 3.3:                                             # belly
-            L = 1.0
+            L = 0.55
         if v.index in bare:                                       # eye sockets and lids
             d = 0.0
         n = slope[v.index]
+        if z > 5.0:                                               # nape and rump fall away behind: long hair would stand off
+            L *= 1 - 0.7 * smooth(0.1, 0.4, n.x) * smooth(0.2, 0.6, n.z) * smooth(-3.3, -2.7, u) * (1 - on_tail)
         if d * on_tail > 0.01:
             dens["tail"][v.index] = d * on_tail
             d *= 1 - on_tail
@@ -684,7 +847,7 @@ def fur_maps(cat, bare=()):
         if u < -2.6 and z > 5.9 and n.x < 0:
             other = "brow" if z > 7.25 else "cheek"
         elif n.z > 0.3 and n.x > -0.42:
-            other = "back"
+            other = "crown" if u < -2.0 and z > 7.2 else "back"
         else:
             other = "front"
             if z < 3.3:
@@ -749,7 +912,7 @@ def fur_region(cat, mat, name, lay, lift, count, seed):
     ps.clump_factor = FUR_CLUMP.get(name, 0.12)
     ps.roughness_1 = 0.002
     ps.roughness_endpoint = 0.0025
-    ps.root_radius, ps.tip_radius, ps.radius_scale = 1.0, 0.1, 0.0009
+    ps.root_radius, ps.tip_radius, ps.radius_scale = 1.0, 0.1, 0.0009 * FUR_FINE.get(name, 1)
     ps.render_step, ps.display_step = 2, 2
     ps.use_hair_bspline = True
     ps.material_slot = mat.name
@@ -1225,7 +1388,7 @@ def add_ears(cat, rig):
         eb = rig.data.edit_bones.new(name)
         eb.head, eb.tail = (W3(u, z, x * side) for u, z, x in (EAR["base"], EAR["tip"]))
         eb.parent = rig.data.edit_bones["head"]
-        eb.inherit_scale = "NONE"
+        eb.inherit_scale = "FULL"                                 # they grow with the head
     bpy.ops.object.mode_set(mode="OBJECT")
     for v in cat.data.vertices:
         w = ear_part(v.co)
@@ -1291,10 +1454,13 @@ def drive_rig(rig, frames):
         # sagittal limbs keep their side axis; neck, head and tail may also swing sideways
         c2.keep_axis = "SWING_Y" if name in ("neck", "head") or name.startswith("tail") else "PLANE_X"
         c2.rest_length = (rig.data.bones[name].tail_local - rig.data.bones[name].head_local).length
+        if name == "head":
+            empties[a].scale = (HEAD,) * 3
+            pb.constraints.new("COPY_SCALE").target = empties[a]
 
 
 def orbit(t):
-    """Cinematic camera at loop time t (0..1): yaw, elevation (radians), distance, look-at x offset.
+    """Cinematic camera at loop time t (0..1): yaw, elevation (radians), distance, look-at offset (x, z).
     One full turn that lingers on the front three-quarter (low, close) and the rear (higher, wider).
     Every term has period 1, so the last frame leads into the first."""
     w = 2 * math.pi
@@ -1302,7 +1468,7 @@ def orbit(t):
     front = math.cos(w * (t - t0))                             # 1 at the front, -1 at the rear
     yaw = 12 + 360 * t + 22 * math.sin(2 * w * (t - t0) + math.pi)
     elev = 13 - 11 * front
-    return math.radians(yaw), math.radians(elev), 1.92 - 0.1 * front, -0.03 * front
+    return math.radians(yaw), math.radians(elev), 2.02 - 0.08 * front, (-0.03 * front, 0.005 - 0.009 * front)
 
 
 def animate_camera(cam, center):
@@ -1311,8 +1477,8 @@ def animate_camera(cam, center):
     c = cam.constraints.new("TRACK_TO")
     c.target, c.track_axis, c.up_axis = aim, "TRACK_NEGATIVE_Z", "UP_Y"
     for f in range(1, TOTAL + 2):
-        yaw, elev, dist, dx = orbit((f - 1) / TOTAL)
-        aim.location = center + Vector((dx, 0, -0.012))
+        yaw, elev, dist, (dx, dz) = orbit((f - 1) / TOTAL)
+        aim.location = center + Vector((dx, 0, dz))
         r = dist * math.cos(elev)
         cam.location = aim.location + Vector((-math.sin(yaw) * r, -math.cos(yaw) * r, dist * math.sin(elev)))
         cam.keyframe_insert("location", frame=f)
@@ -1460,6 +1626,12 @@ def build():
     cat = import_model()
     cat.data.materials.clear()
     cat.data.materials.append(coat_material())
+    sculpt_face(cat)
+    was = cat.data.attributes.new("sculpted", "FLOAT_VECTOR", "POINT").data          # coat and fur look their places up here
+    for v in cat.data.vertices:
+        u, z, x = v.co.x / SM, v.co.z / SM, -v.co.y / SM
+        was[v.index].vector = u, z, x
+        v.co = W3(*reshape(u, z, x))
     J0 = rest_joints()
     skin(cat, J0)
     lids, sockets = eye_socket(cat)
@@ -1554,9 +1726,9 @@ def grow_hair(sc):
     r.resolution_percentage, c.samples = size, samples
 
 
-def flicks(f, shot=SHOT):
+def flicks(f, twitch=TWITCH):
     """The ear flicks under way at frame f, as (ear, frames since it began)."""
-    return [(side, f - s) for s, side in TWITCHES[shot] if 0 < f - s < len(FLICK) - 1]
+    return [(side, f - s) for s, side in twitch if 0 < f - s < len(FLICK) - 1]
 
 
 def twins():
@@ -1592,7 +1764,7 @@ def borrow(sc):
         bpy.data.images.remove(im)
     if (np.abs(px[0] - px[1]) > 0.04).mean() < 0.0005:
         for f in range(2, min(WALK, LAST) + 1):
-            if not flicks(f, "loop") and not os.path.exists(frame(f)) and os.path.exists(side_view(f)) and whole(side_view(f)):
+            if not flicks(f, TWITCHES["loop"]) and not os.path.exists(frame(f)) and os.path.exists(side_view(f)) and whole(side_view(f)):
                 shutil.copyfile(side_view(f), frame(f))
 
 

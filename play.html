@@ -73,7 +73,7 @@
                far: t => t - eased(8, 76, t) + eased(218, 286, t) },
     };
     const PAUSE_IN = clips.pause.far(100);         // walked in that clip by the time the cat stands
-    const ENTER = 0.1;                             // the picture's empty edge in front of the whiskers
+    const ENTER = 0.08;                            // the picture's empty edge in front of the whiskers
 
     let W, H, w, h, gone, back, count, stopAt, now, next, timer, crossing = false;
 
@@ -107,7 +107,7 @@
       const stops = [];                            // clips after which a pause would show the whole cat
       for (let n = 0; n < 40; n++) {
         const at = ENTER + (n * 104 + PAUSE_IN) * STEP;
-        if (at > 0.82 && at < W / w + 0.14) stops.push(n);
+        if (at > 0.82 && at < W / w + 0.08) stops.push(n);   // its tail and whiskers, in picture widths
       }
       stopAt = clips.pause && stops.length && Math.random() < 0.7 ? pick(stops) : -1;
       now = next = null;

@@ -7,10 +7,12 @@ overlay for OBS.
 
 The script takes a plain sculpted cat and adds:
 
+- a lean build: longer legs, a slimmer and longer trunk, a lower neck
+- a face with more shape: whisker pads, cheeks, a pink nose and a calm mouth
 - a skeleton and a calm four-beat walk, with the legs solved so the paws stay on the floor
 - a pause: it slows down, stands, looks at you with a slow blink, and walks on
 - a tail with moods: it ripples with each step, twitches with the ear, and curls into a question mark for you
-- 22,000 particle hairs with 20 children each, combed by body region
+- 27,000 particle hairs with 20 children each, combed by body region and very short on the face
 - glossy eyes with slit pupils, eyelids and a slow blink, whiskers, and an ear flick now and then
 - a head that looks around
 
@@ -22,14 +24,16 @@ It makes three videos, each with a transparent background and with a green scree
 | Stop and look | 13.9 s | fixed; made for the walk across the screen |
 | Cinematic | 10.4 s | one full orbit around the cat |
 
+![The cat stops, looks at you with a slow blink, and walks on](docs/look.gif)
+
 ## What you need
 
 - **The cat model**, a [free download on Sketchfab](https://sketchfab.com/3d-models/cat-3d-model-free-0db8c53b5b3d474b8a7c90e2350994f6)
   (choose the original FBX). Unpack it into the `model` folder: see [model/README.md](model/README.md).
 - **Blender 5.3** (made with 5.3.1)
 - **ffmpeg**, which makes the videos. On Windows: `winget install Gyan.FFmpeg`, then open a new terminal or window
-- A graphics card helps a lot. A Radeon RX 6600 takes about 8 seconds a frame: 23 minutes for the side view, 42
-  each for the other two. Nvidia, Intel and Apple cards should work too, but only AMD on Windows has been tested.
+- A graphics card helps a lot. A Radeon RX 6600 takes about 9 seconds a frame: 26 minutes for the side view, 46
+  for the pause and 48 for the cinematic. Nvidia, Intel and Apple cards should work too, but only AMD on Windows has been tested.
 
 ## Make the videos
 
@@ -49,8 +53,11 @@ Render the side view first: the pause reuses its frames. If `blender` isn't on y
 
 | file | for |
 |---|---|
-| `cat_model_walk_alpha.webm`, `cat_model_cinematic_alpha.webm` | OBS Media Source with Loop on; transparent |
-| `cat_model_walk_green.mp4`, `cat_model_cinematic_green.mp4` | a Chroma Key filter; the green is `#00ff00` |
+| `cat_model_walk_alpha.webm`, `cat_model_pause_alpha.webm`, `cat_model_cinematic_alpha.webm` | OBS Media Source with Loop on; transparent |
+| `cat_model_walk_green.mp4`, `cat_model_pause_green.mp4`, `cat_model_cinematic_green.mp4` | a Chroma Key filter; the green is `#00ff00` |
+
+The walk across the screen (below) switches between the side view and the pause. Render both with the same options, or the
+cat changes on the way, for example its coat with `--coat`.
 
 ## Play them
 
@@ -92,7 +99,7 @@ They go after the `--`:
 | `--samples 48` | cleaner picture, slower (default 20) |
 | `--coat ginger` | ginger like the model's own paint, instead of the brown tabby |
 | `--fur 0` | no fur, much faster |
-| `--hairs 10000` | thinner fur (default 22000, each with 20 children) |
+| `--hairs 10000` | thinner fur (default 22000 for the body, each with 20 children; ears and face get their own on top) |
 | `--cam 0` | exact profile (default: turned 12 degrees) |
 | `--green 0000ff` | another key colour |
 | `--save cat.blend` | keep the Blender scene |
@@ -105,7 +112,8 @@ They go after the `--`:
   from an earlier 2D version of this cat called cat44, which is not in this repository.
 - `pause.py` plans the stop: the footprints of the last and first steps, the body's speed, the look and the blink.
 - `tail.py` is the tail: how it is carried, and what it does when.
-- `rig_model.py` finds the matching joints on the mesh, drives them with that walk, and adds the fur, eyes and lights.
+- `rig_model.py` reshapes the cat, finds the matching joints on the mesh, drives them with that walk, and adds the fur, eyes
+  and lights. `LONGER`, `RISE`, `SLIM`, `NECK` and `HEAD` set its build, `RELIEF` and `LIP` shape the face.
 - `render_ui.pyw` is the progress window.
 
 Blender grows the hair on the first frame it renders. The script therefore always starts with a tiny throwaway picture of
@@ -119,4 +127,4 @@ The cat's sculpted shape and painted coat are not ours; we don't know who first 
 Sketchfab. The skeleton, walk, fur, eyes and lighting are added by this project.
 
 The code is under the [MIT licence](LICENSE). That does **not** cover the cat model, or pictures and videos made from
-it, including the GIF above: those depend on the model's own terms.
+it, including the GIFs above: those depend on the model's own terms.

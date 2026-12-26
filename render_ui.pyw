@@ -29,12 +29,12 @@ opt = opt.parse_args()
 BG, CARD, TROUGH, INK, SOFT = "#1f2329", "#292e36", "#3a404a", "#eceef1", "#a3abb6"
 AMBER, GREEN = "#d3a850", "#8fae6b"
 VIDEOS = [
-    dict(key="loop", name="Side view", total=208, minutes=23, file="cat_model_walk", still=27,
+    dict(key="loop", name="Side view", total=208, minutes=26, file="cat_model_walk", still=27,
          play=[("Play", ""), ("Walk across", "?walk=1")],
          args=["--save", "cat_model_walk.blend"]),
-    dict(key="pause", name="Stop and look", total=416, minutes=42, file="cat_model_pause", still=233,
+    dict(key="pause", name="Stop and look", total=416, minutes=46, file="cat_model_pause", still=233,
          play=[("Play", "?v=pause")], args=["--pause"]),
-    dict(key="cinematic", name="Cinematic", total=312, minutes=42, file="cat_model_cinematic", still=60,
+    dict(key="cinematic", name="Cinematic", total=312, minutes=48, file="cat_model_cinematic", still=60,
          play=[("Play", "?v=cinematic")], args=["--cinematic"]),
 ]
 ENCODE_SECONDS = 60

@@ -76,7 +76,7 @@ def paw_pose(leg, kind):
     return leg
 
 
-def pose(phase, cfg=CFG, tail_rate=1.4, pace=1.0, paws=None):
+def pose(phase, cfg=CFG, pace=1.0, paws=None):
     """Every joint of the cat at a given gait phase (radians). For a cat that isn't simply walking (see pause.py),
     pace scales the body's walking motion and paws says where each paw is."""
     gy = GROUND_Y
@@ -146,23 +146,10 @@ def pose(phase, cfg=CFG, tail_rate=1.4, pace=1.0, paws=None):
     paw_fl = compute_paw("FL", sh_far["x"] - 2)
     paw_fr = compute_paw("FR", sh_near["x"] - 2)
 
-    tail = [P(rump_top["x"] + 3, rump_top["y"] + 2)]
-    tail_side = [0.0]
-    for t in range(1, 20):
-        fr = t / 20
-        wave = phase * tail_rate - fr * 2.0 * math.pi
-        sway_x = math.cos(wave) * 5.0 * fr
-        sway_y = math.sin(wave) * 9.0 * fr ** 1.2
-        arch = -math.sin(fr * math.pi * 0.85) * 48
-        hook = (max(0, fr - 0.45) * 1.8) ** 2 * -20
-        tail.append(P(tail[0]["x"] + fr * 95 + sway_x, tail[0]["y"] + arch + hook + sway_y + fr * 6))
-        tail_side.append(math.cos(wave + 0.6) * 7.0 * fr ** 1.3)     # 3D only: sideways tail sway
-
     return dict(
         withers=withers, pelvis=pelvis, lumbar=lumbar, rumpTop=rump_top, rumpBack=rump_back, groin=groin,
         ribcage=ribcage, sternum=sternum, ribFloor=rib_floor, stomach=stomach, neckBase=neck_base,
         head=head, occiput=occiput, throat=throat, lateral=lateral, scap=scap,
         farHind=hind(hip_far, paw_bl), farFore=fore(sh_far, paw_fl),
         nearHind=hind(hip_near, paw_br), nearFore=fore(sh_near, paw_fr),
-        tail=tail, tailSide=tail_side,
     )
