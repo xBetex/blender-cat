@@ -2,20 +2,25 @@
 gets up and walks on.
 
 Like the pause it replaces whole walk loops exactly (four here). Times are in frames at 30 fps, angles in degrees, lengths
-in mesh units (4 cm) unless they say cat44 px. Pure Python, like catrig.py.
+in mesh units (4 cm). Pure Python, like gait.py.
 """
 import math
 
 from pause import STRIDE, Stop, ease
 
-FORWARD = 83                                    # the hind feet end this much further forward than when standing (cat44 px)
+FORWARD = 3.78                                  # the hind feet end this much further forward than when standing,
+FEET = 0.93                                     # and this far from the middle line
 STOP = Stop(8 * STRIDE,                         # 13.9 s: four loops of two strides
-            stop=(8, 76), start=(300, 364), last_step=52, stand=dict(FR=7, FL=-4, BR=-5, BL=6),
-            first_step=dict(FL=325, FR=351, BL=364, BR=390),       # it gets up over its hind feet: the front ones go first
-            extra=dict(BR=[(68, 85, FORWARD - 2)], BL=[(84, 101, FORWARD + 4)]))
+            stop=(8, 76), start=(308, 392), last_step=52, stand=dict(FR=0.31, FL=-0.19, BR=-0.22, BL=0.27),
+            first_step=dict(FL=320, FR=346, BL=364, BR=390),       # it gets up over its hind feet: the front ones go first
+            extra=dict(BR=[(68, 85, FORWARD - 0.13, FEET, 0.7)], BL=[(84, 101, FORWARD + 0.14, FEET, 0.7)],
+                       # settled, the front paws tread softly from one to the other, and the near one pats the floor for you
+                       FR=[(128, 142, 0.24, 0.8, 0.55), (166, 176, 0.32, 0.78, 0.62), (177, 187, 0.30, 0.8, 0.5),
+                           (258, 271, 0.31, 0.8, 0.5)],
+                       FL=[(143, 157, -0.10, 0.8, 0.55), (242, 256, -0.19, 0.8, 0.5)]))
 
 DOWN = (69, 120)                                # the rump goes down
-UP = (292, 348)                                 # and comes up again as the body moves off over the hind feet
+UP = (294, 352)                                 # and comes up again as the body moves off over the hind feet
 HEELS = {1: (70, 98, 300, 366), -1: (80, 104, 302, 360)}        # near and far hind foot: they lie down flat, and roll up again
 HEAD = (88, 134, 288, 344)                      # the neck stands up a little after the rump sinks
 LEAN = (284, 312, 366)                          # before getting up the weight moves over the front feet
@@ -23,7 +28,9 @@ DROP = (90, 128, 286, 352)                      # the tail comes down to the flo
 WRAP = (92, 146, 280, 330)                      # while it sweeps around the near side and back, the tip last
 TAPS = (206, 262, 28)                           # its tip lifts and taps: from, to, frames per tap
 GLANCE = (152, 184, 256, 286)                   # the head turns to the viewer, stays, and turns back
-BLINK = (194, 14, 7, 21)                        # first frame, then frames to close, rest and reopen
+BLINKS = [(99, 3, 1, 6), (196, 18, 9, 32), (287, 3, 1, 6)]      # quick, slow for you, quick: first frame, then
+                                                # frames to close, rest and reopen
+LOOKS = [(62, 0, -5), (100, 2, 0), (128, -3, 0), (146, 0, 0), (188, 0, 0), (251, 0, 0), (289, 0, -4)]       # when its eyes dart (see eyes.py)
 TWITCH = [(138, 1)]                             # an ear flick once it sits
 
 # The pose. All of it was set against photographs of cats sitting side-on.
@@ -56,7 +63,7 @@ def state(t):
     """How far the body is into the sit at time t, each from 0 to 1."""
     return dict(down=there(*DOWN, *UP, t), head=there(*HEAD, t), heels={side: there(*when, t) for side, when in HEELS.items()},
                 lean=ease(*LEAN[:2], t) - ease(*LEAN[1:], t),
-                far=ease(60, 70, t) - ease(348, 362, t))            # the hind feet are out of reach for the walk's own legs
+                far=ease(60, 70, t) - ease(350, 368, t))            # the hind feet are out of reach for the walk's own legs
 
 
 def tail(s, t):

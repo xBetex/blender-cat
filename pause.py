@@ -3,14 +3,16 @@
 It replaces three walk loops exactly: the first frame follows the walk loop's last one, and the last frame leads into its
 first. The walk's clock keeps running underneath. Only the body's speed changes, and the steps that would fall while the
 cat stands are left out, so every paw finishes its step and none hangs in the air. The sit (sit.py) stops the same way.
-Times are in frames at 30 fps, lengths in cat44 px, forward is positive. Pure Python, like catrig.py.
+Times are in frames at 30 fps, lengths in mesh units (4 cm), forward is positive. Pure Python, like gait.py.
 """
-import catrig
+import gait
+from gait import LAND, LEAVE, SPEED, STRIDE, SWING, TRACK
 
-STRIDE = 52                                     # frames per stride
-SPEED = catrig.CFG["stride"] / (catrig.DUTY * STRIDE)
+STAND = 0.8                                     # standing, the paws are further apart than when it walks (gait.TRACK)
 GLANCE = (98, 126, 186, 214)                    # the head turns to the viewer, stays, and turns back
-BLINK = (138, 14, 7, 21)                        # first frame, then frames to close, rest and reopen
+BLINKS = [(134, 16, 8, 28), (215, 3, 1, 6)]     # a slow blink for you, a quick one as it looks away: first frame,
+                                                # then frames to close, rest and reopen
+LOOKS = [(60, 0, -4), (92, 0, 0), (130, 0, 0), (181, 0, 0), (216, 0, 0)]       # its eyes dart to you before the head turns, and away again
 TWITCH = [(84, 1)]                              # an ear flick just after it stops
 
 
@@ -33,8 +35,8 @@ class Stop:
         self.stop, self.start = stop, start             # the body slows down from full speed to standing, and speeds up again
         self.last, self.first = last_step, first_step   # no walking step begins in between (first_step: one per leg)
         self.stand = stand                              # where the paws stand, ahead of or behind the middle of their step
-        self.extra = extra                              # steps taken on the spot: leg -> [(lift-off, landing, place)]
-        self.steps = {leg: self.footprints(leg) for leg in catrig.OFFSETS}
+        self.extra = extra                              # steps on the spot: leg -> [(lift-off, landing, place, from the middle, size)]
+        self.steps = {leg: self.footprints(leg) for leg in gait.OFFSETS}
 
     def pace(self, t):
         """The body's speed: 1 walking, 0 standing. play.html moves the picture by the same numbers."""
@@ -44,46 +46,49 @@ class Stop:
         return SPEED * (t - eased(*self.stop, t) + eased(*self.start, t))
 
     def footprints(self, leg):
-        """One leg's steps as (lift-off, landing, from, to): times, and places on the floor measured under the leg's root."""
-        half, here = catrig.CFG["stride"] / 2, self.travel(self.stop[1])
-        lifts = [(i - catrig.OFFSETS[leg]) * STRIDE for i in range(-2, self.length // STRIDE + 3)]
+        """One leg's steps as (lift-off, landing, from, to, size): times, and places on the floor as (measured under the leg's
+        standing place, distance from the middle line). Short steps stay low."""
+        k, here = gait.kind(leg), self.travel(self.stop[1])
+        lifts = [(i - gait.OFFSETS[leg]) * STRIDE for i in range(-2, self.length // STRIDE + 3)]
         lifts = [t for t in lifts if not self.last < t < self.first[leg]]
         steps, place = [], None
         for t, after in zip(lifts, lifts[1:]):
-            land = t + catrig.SWING * STRIDE
+            land, wide = t + SWING * STRIDE, TRACK
             rests = after - t > 1.5 * STRIDE
             if rests:                                                               # the last step before standing
-                to = here + self.stand[leg]
+                to, wide = here + self.stand[leg], STAND
             elif land < self.last + STRIDE:                                         # slowing down: under the body half-way through
-                to = sum(self.travel(land + (after - land) * k / 20) for k in range(21)) / 21
+                to = sum(self.travel(land + (after - land) * n / 20) for n in range(21)) / 21 + (LAND[k] + LEAVE[k]) / 2
                 if t < 0:                                                           # already under way when the stop begins
-                    to = self.travel(land) + half
+                    to = self.travel(land) + LAND[k]
             else:                                                                   # starting: a full stride behind when it lifts
-                to = self.travel(after) - half
-            steps.append((t, land, place, to))
-            place = to
-            for t, land, to in self.extra.get(leg, ()) if rests else ():
-                steps.append((t, land, place, here + to))
-                place = here + to
+                to = self.travel(after) + LEAVE[k]
+            steps.append((t, land, place, (to, wide), min(1.0, max(0.0, to - (place or (-9,))[0]) / gait.LENGTH) ** 0.5))
+            place = to, wide
+            for t, land, to, wide, size in self.extra.get(leg, ()) if rests else ():
+                steps.append((t, land, place, (here + to, wide), size))
+                place = here + to, wide
         return steps
 
     def paws(self, t):
-        """Every paw at time t, in the form catrig.pose wants."""
+        """Every paw at time t, like gait.paws."""
         out = {}
         for leg, steps in self.steps.items():
-            lift, land, start, to = [s for s in steps if s[0] <= t][-1]
+            lift, land, start, to, size = [s for s in steps if s[0] <= t][-1]
             if t >= land:
-                out[leg] = dict(ahead=to - self.travel(t), s=None, size=1.0)
+                ahead = to[0] - self.travel(t)
+                out[leg] = dict(ahead=ahead, s=None, size=1.0, left=ahead, wide=to[1])
             else:
                 s = (t - lift) / (land - lift)
-                size = min(1.0, max(0.0, to - start) / (catrig.CFG["stride"] / catrig.DUTY)) ** 0.5     # short steps stay low
-                out[leg] = dict(ahead=start + (to - start) * s * s * (3 - 2 * s) - self.travel(t), s=s, size=size)
+                there = gait.carry(s)
+                out[leg] = dict(ahead=start[0] + (to[0] - start[0]) * there - self.travel(t), s=s, size=size,
+                                left=start[0] - self.travel(lift), wide=start[1] + (to[1] - start[1]) * there)
         return out
 
 
 STOP = Stop(6 * STRIDE,                         # 10.4 s: three loops of two strides
-            stop=(8, 76), start=(218, 286), last_step=52, first_step=dict.fromkeys(catrig.OFFSETS, 216),
-            stand=dict(FR=7, FL=-4, BR=-5, BL=6))
+            stop=(8, 76), start=(218, 286), last_step=52, first_step=dict.fromkeys(gait.OFFSETS, 216),
+            stand=dict(FR=0.31, FL=-0.19, BR=-0.22, BL=0.27))
 
 
 def glance(t):

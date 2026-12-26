@@ -1,46 +1,93 @@
-"""Cat render: a small window that shows how the Blender renders are going, and starts or stops them.
+"""Cat render: a window that starts, queues, follows and stops everything Blender makes for this project.
 
-Double-click to open. It follows any render of rig_model.py, however it was started: the render writes
-renders/model/progress_<video>.json after every frame. Closing the window does not stop a render.
-Options for tests: --dir FOLDER (instead of renders/model), --args "..." (extra rig_model.py options).
+Double-click to open. Choose a cat, then ask for a video, a quick preview or four test pictures. One thing renders at a
+time; the rest waits in line and starts by itself while this window is open. Closing the window does not stop a render.
+
+It follows any run of rig_model.py, however it was started: a render writes progress_<video>.json into the cat's folder
+after every frame, a quick look writes a note, previews/<name>.json:
+{"name": "Front swing", "total": 312, "frames": "C:/folder/swing_*.png", "video": "C:/folder/swing.mp4",
+"pid": the Blender process}. For quick looks the window counts the frames itself.
+Options for tests: --dir FOLDER (instead of renders), --args "..." (extra rig_model.py options).
 """
 import argparse
 import ctypes
 import glob
 import json
 import os
+import re
 import subprocess
 import time
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
 try:
     from PIL import Image, ImageTk
 except ImportError:
-    Image = None                                    # the preview is a little rougher without Pillow
+    Image = None                                    # the pictures are a little rougher without Pillow
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 opt = argparse.ArgumentParser()
-opt.add_argument("--dir", default=os.path.join(HERE, "renders", "model"))
+opt.add_argument("--dir", default=os.path.join(HERE, "renders"))
 opt.add_argument("--args", default="")
 opt = opt.parse_args()
 
 BG, CARD, TROUGH, INK, SOFT = "#1f2329", "#292e36", "#3a404a", "#eceef1", "#a3abb6"
 AMBER, GREEN = "#d3a850", "#8fae6b"
-VIDEOS = [
-    dict(key="loop", name="Side view", total=208, minutes=26, file="cat_model_walk", still=27,
-         play=[("Play", ""), ("Walk across", "?walk=1")],
-         args=["--save", "cat_model_walk.blend"]),
-    dict(key="pause", name="Stop and look", total=416, minutes=46, file="cat_model_pause", still=233,
-         play=[("Play", "?v=pause")], args=["--pause"]),
-    dict(key="sit", name="Sit down", total=520, minutes=60, file="cat_model_sit", still=295,
-         play=[("Play", "?v=sit")], args=["--sit"]),
-    dict(key="cinematic", name="Cinematic", total=312, minutes=48, file="cat_model_cinematic", still=60,
-         play=[("Play", "?v=cinematic")], args=["--cinematic"]),
+CATS = {"brown": "Brown tabby", "gray": "Gray", "gray-tabby": "Gray tabby", "ginger": "Ginger"}
+CLEAN = {"fast": "Faster", "fine": "Finest"}
+ORBITS = {"swing": "Swing in front", "back": "Round and back", "circle": "Circle"}
+QUICK = {"preview": "Quick preview", "pictures": "4 pictures"}
+VIDEOS = [                                          # poses: how many frames Blender really has to make, on its own
+    dict(key="loop", name="Side view", total=208, poses=156, file="cat_model_walk", still=27,
+         play=[("Play", ""), ("Walk across", "walk=1")], args=[]),
+    dict(key="pause", name="Stop and look", total=416, poses=407, file="cat_model_pause", still=233,
+         play=[("Play", "v=pause"), ("Walk across", "walk=1&stop=look")], args=["--pause"]),
+    dict(key="sit", name="Sit down", total=520, poses=520, file="cat_model_sit", still=295,
+         play=[("Play", "v=sit"), ("Walk across", "walk=1&stop=sit")], args=["--sit"]),
+    dict(key="cinematic", name="Cinematic", total=312, poses=312, file="cat_model_cinematic", still=60,
+         play=[("Play", "v=cinematic"), ("Walk across", "walk=1&stop=cinematic")], args=["--cinematic"]),
 ]
+VIDEO = {v["key"]: v for v in VIDEOS}
+ROUND_FRAMES = 416                                  # the camera that goes round and back takes longer
+WALKS, SHARED = ("loop", "pause", "sit"), 91        # these begin with the same walk, and take so many frames of it from each other
+SECONDS = dict(fast=5.2, fine=9.7)                  # a frame, until this computer has shown its own speed
 ENCODE_SECONDS = 60
-PREVIEW = 200, 112
+LIVE = ("building", "rendering", "encoding")
+RIG = os.path.join(HERE, "rig_model.py")
+NO_WINDOW = 0x08000000
+
+
+def folder(cat):
+    return os.path.join(opt.dir, "model" if cat == "brown" else cat)
+
+
+def shot(key, orbit):
+    """The cinematic has a video for each camera; the plain name is the circle's."""
+    return f"{key}_{orbit}" if key == "cinematic" and orbit != "circle" else key
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            found = json.load(fh)
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def modified(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0
+
+
+def version():
+    """The number of the cat's present look (LOOK in rig_model.py). Videos made with another one do not match."""
+    with open(RIG, encoding="utf-8") as fh:
+        found = re.search(r"LOOK = dict\(version=(\d+)", fh.read())
+    return int(found[1]) if found else 0
 
 
 # ---------------------------------------------------------------- what is going on
@@ -57,42 +104,112 @@ def blender_alive(pid):
     return code.value == 259 and os.path.basename(name.value).lower() == "blender.exe"
 
 
-def look(v, now=None):
-    """The state of one video: stage, frames ready, seconds left, newest frame."""
-    now = now or time.time()
-    frames = []
+def look(cat, v, orbit):
+    """The state of one video of a cat (the cinematic: with this camera): stage, frames ready, seconds left, newest frame, and the look it was made with."""
+    now, frames, name = time.time(), [], shot(v["key"], orbit)
     try:
-        with os.scandir(os.path.join(opt.dir, v["key"])) as it:
+        with os.scandir(os.path.join(folder(cat), name)) as it:
             frames = sorted((e.stat().st_mtime, e.path) for e in it if e.name.startswith("frame_") and e.name.endswith(".png"))
     except OSError:
         pass
-    try:
-        with open(os.path.join(opt.dir, f"progress_{v['key']}.json")) as fh:
-            st = json.load(fh)
-    except (OSError, ValueError):
-        st = {}
-    try:
-        video = os.path.getmtime(os.path.join(opt.dir, v["file"] + "_alpha.webm"))
-    except OSError:
-        video = 0
-    newest = frames[-1][0] if frames else 0
-    s = dict(ready=min(len(frames), v["total"]), left=None, pid=None, video=video, frame=frames[-1][1] if frames else None,
-             reported=st.get("pid"))
+    st = read(os.path.join(folder(cat), f"progress_{name}.json"))
+    video = modified(os.path.join(folder(cat), shot_file(v, orbit) + "_alpha.webm"))
+    total = st.get("total", ROUND_FRAMES if name.endswith("_back") else v["total"])
+    s = dict(ready=min(len(frames), total), total=total, left=None, pid=None, video=video, frame=frames[-1][1] if frames else None,
+             reported=st.get("pid"), look=st.get("look") or {})
     unfinished = st.get("stage") not in (None, "done")
     if unfinished and blender_alive(st.get("pid", 0)):
         s.update(stage=st["stage"], pid=st["pid"])
-        if st["stage"] == "building":
-            s["ready"] = 0 if not st.get("resume") else s["ready"]
+        if st["stage"] == "building" and not st.get("resume"):
+            s["ready"] = 0
         if st["stage"] == "rendering" and st["done"] >= 2:
             each = (st["last"] - st["started"]) / st["done"]
             s["left"] = max(0, each * (st["todo"] - st["done"]) - (now - st["last"])) + ENCODE_SECONDS
-    elif s["ready"] >= v["total"] and (unfinished or video < newest):
+    elif s["ready"] >= total and (unfinished or video < frames[-1][0]):
         s["stage"] = "unmade"                       # every frame is there, but the videos were not finished
-    elif s["ready"] >= v["total"] or not frames and video:
+    elif s["ready"] >= total or not frames and video:
         s["stage"] = "done"
     else:
         s["stage"] = "partial" if frames else "none"
     return s
+
+
+def shot_file(v, orbit):
+    return shot(v["key"], orbit).replace(v["key"], v["file"], 1)
+
+
+def running():
+    """The renders under way now, of any cat: [(cat, video, camera)]."""
+    found = []
+    for cat in CATS:
+        for v in VIDEOS:
+            for orbit in ORBITS if v["key"] == "cinematic" else ("swing",):
+                st = read(os.path.join(folder(cat), f"progress_{shot(v['key'], orbit)}.json"))
+                if st.get("stage") in LIVE and blender_alive(st.get("pid", 0)):
+                    found.append((cat, v, orbit))
+    return found
+
+
+FINISHED = {}                                       # quick looks that will not change any more
+
+
+def previews():
+    """The quick looks of the last week, the newest first."""
+    found = []
+    for path in glob.glob(os.path.join(opt.dir, "*", "previews", "*.json")):
+        noted = modified(path)
+        if path in FINISHED and FINISHED[path]["noted"] == noted and modified(FINISHED[path]["v"]["video"]) == FINISHED[path]["video"]:
+            found.append(FINISHED[path])
+            continue
+        v = read(path)
+        try:
+            frames = sorted((os.path.getmtime(f), f) for f in glob.glob(v["frames"]))
+            n, total, made = min(len(frames), v["total"]), int(v["total"]), modified(v["video"])
+            alive = blender_alive(v.get("pid", 0))
+            name = v["name"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue                                # half written, or its frames were cleaned up just now
+        if v.get("coat") in CATS and v.get("shot") in VIDEO:
+            name = called(dict(cat=v["coat"], key=v["shot"], kind=v.get("kind"), orbit=v.get("orbit")))
+        s = dict(key=path, v=v, name=name, ready=n, total=total, left=None, video=made, noted=noted, pid=None,
+                 frame=frames[-1][1] if frames else None)
+        if n == total and made >= frames[-1][0]:
+            s["stage"] = "done"
+            if v["video"].lower().endswith(".png"):
+                s["frame"] = v["video"]
+            FINISHED[path] = s
+        elif alive:
+            s.update(stage="encoding" if n == total else "rendering" if frames else "building", pid=v["pid"])
+            if n > 5:                               # the first frame is slow, so it says little about the others
+                each = (frames[-1][0] - frames[1][0]) / (n - 2)
+                s["left"] = max(0, each * (total - n) - (time.time() - frames[-1][0]))
+        elif n == total and time.time() - frames[-1][0] < 2 * ENCODE_SECONDS:
+            s["stage"] = "encoding"                 # another program may be making the video
+        else:
+            s["stage"] = "partial"
+        found.append(s)
+    week = time.time() - 7 * 86400
+    return sorted((s for s in found if s["stage"] in LIVE or s["noted"] > week and (s["frame"] or s["video"])),
+                  key=lambda s: -s["noted"])
+
+
+def called(job):
+    name = f"{CATS[job['cat']]} · {VIDEO[job['key']]['name']}"
+    if job["key"] == "cinematic" and job["orbit"] in ORBITS:
+        name += " · " + ORBITS[job["orbit"]].lower()
+    if job["kind"] in QUICK:
+        name += " · " + QUICK[job["kind"]].lower()
+    return name
+
+
+def pace(clean):
+    """Seconds a frame takes here, from the last long render with this clean-up."""
+    known = []
+    for path in glob.glob(os.path.join(opt.dir, "*", "progress_*.json")):
+        st = read(path)
+        if (st.get("look") or {}).get("clean") == clean and st.get("done", 0) > 20 and st.get("last"):
+            known.append((st["last"], (st["last"] - st["started"]) / st["done"]))
+    return max(known)[1] if known else SECONDS[clean]
 
 
 def find_blender():
@@ -110,107 +227,63 @@ def reason(log):
     return said[-1] if said else "Blender gave no reason."
 
 
+def about(minutes):
+    m = max(1, round(minutes))
+    return f"{m} min" if m < 60 else f"{m // 60} h {m % 60:02d} min"
+
+
 def clock(t):
     day = "" if time.localtime(t)[:3] == time.localtime()[:3] else time.strftime("%d %b, ", time.localtime(t))
     return day + time.strftime("%H:%M", time.localtime(t))
 
 
-# ---------------------------------------------------------------- window
-class Card(tk.Frame):
-    """One video: preview, progress bar, status and buttons."""
+def says(s):
+    """The status line of anything that is being made."""
+    if s["stage"] == "building":
+        return "Preparing the cat…"
+    if s["stage"] == "encoding":
+        return "All frames are in. Finishing…"
+    if s["left"] is None:
+        return f"Frame {s['ready']} of {s['total']}.  Working out the time left…"
+    left = "Less than a minute left" if s["left"] < 30 else f"About {about(s['left'] / 60)} left"
+    return f"Frame {s['ready']} of {s['total']}.  {left}, ready at {clock(time.time() + s['left'])}"
 
-    def __init__(self, app, v):
-        super().__init__(app.root, bg=CARD)
-        self.app, self.v, self.shown, self.state = app, v, None, {}
-        self.proc = self.stopped = None
-        z = app.z
-        self.pic = tk.Label(self, bg=BG, bd=0)
-        self.pic.grid(row=0, column=0, rowspan=4, padx=z(12), pady=z(10))
-        self.blank = tk.PhotoImage(width=z(PREVIEW[0]), height=z(PREVIEW[1]))
-        self.pic.config(image=self.blank)
-        self.columnconfigure(1, weight=1)
-        head = tk.Frame(self, bg=CARD)
-        head.grid(row=0, column=1, sticky="ew", padx=(0, z(16)), pady=(z(8), 0))
-        tk.Label(head, text=v["name"], bg=CARD, fg=INK, padx=0, bd=0, font=("Segoe UI Semibold", 13)).pack(side="left")
-        self.pct = tk.Label(head, bg=CARD, fg=INK, padx=0, bd=0, font=("Segoe UI Semibold", 13))
-        self.pct.pack(side="right")
-        self.bar = tk.Canvas(self, height=z(8), bg=TROUGH, highlightthickness=0, bd=0)
-        self.bar.grid(row=1, column=1, sticky="ew", padx=(0, z(16)), pady=(z(6), z(6)))
-        self.fill = self.bar.create_rectangle(0, 0, 0, z(8), width=0, fill=AMBER)
-        self.part = 0
-        self.bar.bind("<Configure>", self.draw_bar)
-        self.line = tk.Label(self, bg=CARD, fg=SOFT, padx=0, bd=0, font=("Segoe UI", 10), anchor="w", justify="left")
-        self.line.grid(row=2, column=1, sticky="ew", padx=(0, z(16)))
-        row = tk.Frame(self, bg=CARD)
-        row.grid(row=3, column=1, sticky="w", pady=(z(6), z(10)))
-        self.main = self.button(row, self.act)
-        self.play = [self.button(row, lambda page=page: self.open_player(page)) for _, page in v["play"]]
-        for b, (text, _) in zip(self.play, v["play"]):
-            b.config(text=text)
 
-    def draw_bar(self, _=None):
-        self.bar.coords(self.fill, 0, 0, self.bar.winfo_width() * self.part, self.app.z(8))
+# ---------------------------------------------------------------- parts of the window
+class Box(tk.Frame):
+    """What a video's card and a quick look's card share: a picture, a bar and buttons."""
+    size = 200, 112                                 # the picture
 
-    def button(self, row, command):
-        z = self.app.z
-        b = tk.Button(row, command=command, font=("Segoe UI", 10), bg=TROUGH, fg=INK, activebackground="#4a515d",
-                      activeforeground=INK, disabledforeground="#717985", relief="flat", bd=0, padx=z(14), pady=z(4),
-                      highlightthickness=1, highlightbackground=CARD, highlightcolor=AMBER, cursor="hand2")
-        b.pack(side="left", padx=(0, z(8)))
-        return b
+    def __init__(self, app):
+        super().__init__(app.inside, bg=CARD)
+        self.app, self.shown, self.part = app, None, 0
+        self.blank = tk.PhotoImage(width=app.z(self.size[0]), height=app.z(self.size[1]))
+        self.pic = tk.Label(self, bg=BG, bd=0, image=self.blank)
 
-    def refresh(self, busy):
-        """busy: some video is rendering, so a second one must wait."""
-        v, s = self.v, self.state
-        stage, n, total = s["stage"], s["ready"], v["total"]
-        if self.proc and self.proc.poll() is not None:                      # one we started has ended
-            if self.proc.returncode and not self.stopped:
-                self.app.say(f"The {v['name'].lower()} stopped: {reason(self.log)}\nFull log: {self.log}")
-            self.proc = None
-        if self.proc and s["reported"] != self.proc.pid:
-            stage = "building"                                              # Blender is still starting up
-        part = 1.0 if stage in ("done", "encoding") else n / total
-        self.live = stage in ("building", "rendering", "encoding")
-        if stage == "building":
-            text = "Preparing the cat…"
-        elif stage == "rendering":
-            text = f"Frame {n} of {total}.  "
-            if s["left"] is None:
-                text += "Working out the time left…"
-            else:
-                m = round(s["left"] / 60)
-                text += ("Less than a minute left" if m < 1 else f"About {m} min left") + f", ready at {clock(time.time() + s['left'])}"
-        elif stage == "encoding":
-            text = "All frames are in. Making the videos…"
-        elif stage == "done":
-            text = f"Finished {clock(s['video'])}"
-        elif stage == "partial":
-            text = f"{n} of {total} frames ready"
-        elif stage == "unmade":
-            text = "All frames are ready, but the videos still need to be made"
-        else:
-            text = "Not rendered yet"
-        self.line.config(text=text)
-        self.pct.config(text=f"{int(part * 100)}%")
-        self.bar.itemconfig(self.fill, fill=GREEN if stage == "done" else AMBER)
-        self.part = part
-        self.draw_bar()
-        if self.live:
-            self.main.config(text="Stop", state="normal" if s["pid"] or self.proc else "disabled")
-        else:
-            self.main.config(text={"partial": "Continue", "unmade": "Make videos", "none": "Render"}.get(stage, "Render again"),
-                             state="disabled" if busy else "normal")
-        for b in self.play:
-            b.config(state="normal" if s["video"] else "disabled")
-        still = os.path.join(opt.dir, v["key"], "frame_%04d.png" % v["still"])
-        self.preview(s["frame"] if self.live or not os.path.exists(still) else still)
+    def add_bar(self, high):
+        self.high = self.app.z(high)
+        self.bar = tk.Canvas(self, height=self.high, bg=TROUGH, highlightthickness=0, bd=0)
+        self.fill = self.bar.create_rectangle(0, 0, 0, self.high, width=0, fill=AMBER)
+        self.bar.bind("<Configure>", lambda _: self.draw_bar())
+        return self.bar
 
-    def preview(self, path):
+    def draw_bar(self, part=None, colour=None):
+        self.part = self.part if part is None else part
+        self.bar.coords(self.fill, 0, 0, self.bar.winfo_width() * self.part, self.high)
+        if colour:
+            self.bar.itemconfig(self.fill, fill=colour)
+
+    def show(self, path):
+        if not path:
+            if self.shown:
+                self.pic.config(image=self.blank)
+                self.shown = None
+            return
         try:
-            tag = path and (path, os.path.getmtime(path))
-            if not tag or tag == self.shown:
+            tag = path, os.path.getmtime(path)
+            if tag == self.shown:
                 return
-            w, h = (self.app.z(n) for n in PREVIEW)
+            w, h = (self.app.z(n) for n in self.size)
             if Image:
                 im = Image.open(path).convert("RGBA")
                 back = Image.new("RGBA", im.size, BG)
@@ -224,47 +297,147 @@ class Card(tk.Frame):
         except (OSError, SyntaxError, ValueError, tk.TclError):
             pass                                                            # still being written: next time
 
-    def act(self):
-        v, name = self.v, self.v["name"].lower()
+
+class Card(Box):
+    """One video of the chosen cat."""
+
+    def __init__(self, app, v):
+        super().__init__(app)
+        self.v, self.state, z = v, {}, app.z
+        self.pic.grid(row=0, column=0, rowspan=5, padx=z(12), pady=z(10), sticky="n")
+        self.columnconfigure(1, weight=1)
+        head = tk.Frame(self, bg=CARD)
+        head.grid(row=0, column=1, sticky="ew", padx=(0, z(16)), pady=(z(8), 0))
+        app.label(head, v["name"], 13, INK, bold=True).pack(side="left")
+        self.pct = app.label(head, "", 13, INK, bold=True)
+        self.pct.pack(side="right")
+        self.add_bar(8).grid(row=1, column=1, sticky="ew", padx=(0, z(16)), pady=z(6))
+        self.line = app.label(self, "", 10, SOFT)
+        self.line.grid(row=2, column=1, sticky="ew", padx=(0, z(16)))
+        if v["key"] == "cinematic":
+            row = tk.Frame(self, bg=CARD)
+            row.grid(row=3, column=1, sticky="w", pady=(z(5), 0))
+            app.label(row, "Camera", 9, SOFT).pack(side="left", padx=(0, z(8)))
+            app.chips(row, ORBITS, app.orbit, 9)
+            app.button(row, "Render all 3", lambda: app.ask_all(cameras=True), size=9)
+        row = tk.Frame(self, bg=CARD)
+        row.grid(row=4, column=1, sticky="w", pady=(z(6), z(10)))
+        self.main = app.button(row, "", self.act)
+        self.quick = {kind: app.button(row, text, lambda kind=kind: app.ask(self.job(kind))) for kind, text in QUICK.items()}
+        tk.Frame(row, bg=CARD, width=z(10)).pack(side="left")
+        self.play = [app.button(row, text, lambda page=page: app.open_player(page)) for text, page in v["play"]]
+
+    def job(self, kind, orbit=None, s=None):
+        """A line for the queue. An unfinished video goes on with the settings it was started with."""
+        old = (s or self.state)["look"] if kind == "resume" else {}
+        return dict(cat=self.app.cat.get(), key=self.v["key"], kind=kind, clean=old.get("clean", self.app.clean.get()),
+                    orbit=orbit or self.app.orbit.get())
+
+    def fits(self, s):
+        """Was it made with the cat's present look and the quality chosen in this window?"""
+        return s["look"].get("version") == self.app.version and s["look"].get("clean") == self.app.clean.get()
+
+    def kind(self, s=None):
+        """What the main button would do."""
+        s = s or self.state
+        if s["stage"] == "partial" and s["look"].get("version") == self.app.version:
+            return "resume"
+        return "encode" if s["stage"] == "unmade" else "render"
+
+    def refresh(self):
+        s, app = self.state, self.app
+        if app.doing(self.job("render")) and s["reported"] != app.proc.pid:
+            s.update(stage="building", ready=0)                             # Blender is still starting up
+        stage, n, total = s["stage"], s["ready"], s["total"]
+        self.live = stage in LIVE
+        side = app.cards[0].state["look"]
         if self.live:
-            if messagebox.askokcancel("Stop the render", f"Stop rendering the {name}?\n\nThe finished frames are kept, "
-                                      "and Continue picks up from there.", parent=self.app.root):
-                self.stopped = True
-                now = look(v)
-                if now["pid"]:
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(now["pid"])], creationflags=0x08000000)
-                elif self.proc:
-                    self.proc.kill()
-            return
-        job = {"partial": ["--render", "--resume"], "unmade": ["--encode-only"]}.get(self.state["stage"], ["--render"])
-        if self.state["stage"] == "done" and not messagebox.askokcancel(
-                "Render again", f"Render the {name} again? It takes about {v['minutes']} minutes.\n\nThe current video "
-                "stays in place until the new one is ready.", parent=self.app.root):
-            return
-        exe = find_blender()
-        if not exe:
-            self.app.say("Blender was not found in Program Files.")
-            return
-        os.makedirs(opt.dir, exist_ok=True)
-        self.log = os.path.join(opt.dir, f"progress_{v['key']}.log")
-        cmd = [exe, "-b", "--python-exit-code", "1", "-P", os.path.join(HERE, "rig_model.py"), "--", *job, "--out", opt.dir, *v["args"], *opt.args.split()]
-        with open(self.log, "w") as fh:
-            self.proc = subprocess.Popen(cmd, cwd=HERE, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                         creationflags=0x08000000)          # no console window
-        self.stopped = False
-        self.app.say("")
-        self.app.tick(again=False)
+            text = says(s)
+        elif stage == "done":
+            text = f"Finished {clock(s['video'])}"
+            if s["look"].get("version") != app.version:
+                text += ".  Made before the cat's last change"
+            elif self.v["key"] in ("pause", "sit") and s["look"] != side:
+                text += ".  Doesn't match the side view, which it is joined to"
+        elif stage == "partial":
+            text = f"{n} of {total} frames ready" + ("" if self.kind() == "resume" else ", made before the cat's last change")
+        elif stage == "unmade":
+            text = "All frames are ready, but the videos still need to be made"
+        else:
+            text = f"Not rendered yet.  About {about(app.minutes(self.job('render')))}"
+        part = 1.0 if stage in ("done", "encoding") else n / total
+        self.line.config(text=text)
+        self.pct.config(text=f"{int(part * 100)}%")
+        self.draw_bar(part, GREEN if stage == "done" else AMBER)
+        waiting = app.waiting(self.job("render"))
+        if self.live:
+            self.main.config(text="Stop", state="normal" if s["pid"] or app.proc else "disabled")
+        else:
+            self.main.config(state="normal", text="Waiting ✕" if waiting else {"resume": "Continue", "encode": "Make videos"}.get(
+                self.kind(), "Render again" if stage == "done" else "Render"))
+        for kind, b in self.quick.items():
+            b.config(text="Waiting ✕" if app.waiting(self.job(kind)) else QUICK[kind],
+                     state="disabled" if app.doing(self.job(kind)) else "normal")
+        for b in self.play:
+            b.config(state="normal" if s["video"] else "disabled")
+        if self.v["key"] == "cinematic":                                    # the walk is joined to the camera that swings in front
+            note = os.path.join(folder(app.cat.get()), shot_file(self.v, "swing") + ".js")
+            self.play[1].config(state="normal" if os.path.exists(note) else "disabled")
+        at, key = folder(app.cat.get()), self.v["key"]
+        tried = shot(key, app.orbit.get()) + "_pictures"
+        choices = [os.path.join(at, shot(key, app.orbit.get()), "frame_%04d.png" % self.v["still"]), s["frame"], os.path.join(at, tried, "frame_0003.png")]
+        self.show(s["frame"] if self.live else next((f for f in choices if f and os.path.exists(f)), None))
 
-    def open_player(self, page):
-        url = "file:///" + os.path.join(HERE, "play.html").replace("\\", "/") + page
-        for root in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")):
-            chrome = os.path.join(root, "Google", "Chrome", "Application", "chrome.exe")
-            if os.path.exists(chrome):
-                subprocess.Popen([chrome, f"--app={url}", "--window-size=1280,720"])
-                return
-        webbrowser.open(url)
+    def act(self):
+        app, job = self.app, self.job(self.kind())
+        if self.live:
+            app.stop(self.v["name"], lambda: look(job["cat"], self.v, job["orbit"])["pid"], "The finished frames are kept, and Continue picks up "
+                     "from there.")
+        elif app.waiting(job) or self.state["stage"] != "done" or messagebox.askokcancel(
+                "Render again", f"Render the {self.v['name'].lower()} of the {CATS[job['cat']].lower()} cat again? It takes about "
+                f"{about(app.minutes(job))}.\n\nThe current video stays in place until the new one is ready.", parent=app.root):
+            app.ask(job)
 
 
+class Preview(Box):
+    """A quick look: the same in small, with one button."""
+    size = 96, 54
+
+    def __init__(self, app, s):
+        super().__init__(app)
+        self.key, self.state, z = s["key"], s, app.z
+        self.pic.grid(row=0, column=0, rowspan=3, padx=z(12), pady=z(6))
+        self.columnconfigure(1, weight=1)
+        app.label(self, s["name"], 10, INK, bold=True).grid(row=0, column=1, sticky="w")
+        self.pct = app.label(self, "", 10, INK, bold=True)
+        self.pct.grid(row=0, column=2, sticky="e")
+        self.add_bar(5).grid(row=1, column=1, columnspan=2, sticky="ew")
+        self.line = app.label(self, "", 9, SOFT)
+        self.line.grid(row=2, column=1, columnspan=2, sticky="ew")
+        side = tk.Frame(self, bg=CARD)
+        side.grid(row=0, column=3, rowspan=3, padx=(z(14), z(8)))
+        self.main = app.button(side, "", self.act)
+        self.main.config(width=5)
+
+    def refresh(self):
+        s = self.state
+        self.live = s["stage"] in LIVE
+        self.line.config(text=f"Finished {clock(s['video'])}" if s["stage"] == "done" else says(s) if self.live else
+                         f"Stopped after {s['ready']} of {s['total']} frames")
+        self.pct.config(text=f"{int(100 * s['ready'] / s['total'])}%")
+        self.draw_bar(s["ready"] / s["total"], GREEN if s["stage"] == "done" else AMBER)
+        self.main.config(text="Stop" if self.live else "Open", state="normal" if s["pid"] or s["stage"] == "done" else "disabled")
+        self.show(s["frame"])
+
+    def act(self):
+        s = self.state
+        if s["stage"] == "done":
+            os.startfile(s["v"]["video"])
+        elif s["pid"]:
+            self.app.stop(s["name"], lambda: s["pid"], "A quick look can't be continued, only started again.")
+
+
+# ---------------------------------------------------------------- the window
 class App:
     def __init__(self):
         try:
@@ -273,42 +446,341 @@ class App:
             pass
         self.root = root = tk.Tk()
         scale = root.winfo_fpixels("1i") / 96
-        self.z = lambda px: round(px * scale)
+        self.z = z = lambda px: round(px * scale)
         root.title("Cat render")
         root.configure(bg=BG)
-        root.minsize(self.z(620), 0)
+        self.memory = os.path.join(opt.dir, "panel.json")                   # the choices and the queue
+        was = read(self.memory)
+        choice = lambda name, among, first: tk.StringVar(value=was.get(name) if was.get(name) in among else first)
+        self.cat, self.clean, self.orbit = choice("cat", CATS, "brown"), choice("clean", CLEAN, "fast"), choice("orbit", ORBITS, "swing")
+        self.queue = [j for j in was.get("queue", []) if isinstance(j, dict) and j.get("cat") in CATS and j.get("key") in VIDEO
+                      and j.get("clean") in CLEAN and j.get("orbit") in ORBITS and j.get("kind") in ("render", "resume", "encode", *QUICK)]
+        self.hold = bool(self.queue)                                        # left over from last time: wait for a click
+        self.proc = self.job = self.log = self.stopped = None
+        self.message, self.previews, self.columns, self.version, self.seen = "", [], 0, 0, None
+
+        top = tk.Frame(root, bg=BG)
+        top.pack(fill="x", padx=z(14), pady=(z(10), 0))
+        self.label(top, "Cat", 10, SOFT).pack(side="left", padx=(0, z(8)))
+        self.chips(top, CATS, self.cat, 10)
+        self.label(top, "Quality", 10, SOFT).pack(side="left", padx=(z(18), z(8)))
+        self.chips(top, CLEAN, self.clean, 10)
+        self.all = self.button(top, "Render all four", self.ask_all, side="right")
+        self.strip = tk.Frame(root, bg=BG)                                  # what is being made, and what waits
+        self.strip.pack(fill="x", padx=z(14))
+        self.listed = None
+        self.note = self.label(root, "", 9, SOFT)
+        self.note.pack(side="bottom", fill="x", padx=z(16), pady=z(8))
+        self.note.bind("<Configure>", lambda e: self.note.config(wraplength=e.width))
+        body = tk.Frame(root, bg=BG)
+        body.pack(fill="both", expand=True, pady=(z(4), 0))
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure("Vertical.TScrollbar", background="#5b6472", troughcolor=BG, bordercolor=BG, arrowcolor=INK, lightcolor="#5b6472",
+                        darkcolor="#5b6472", width=z(14))
+        style.map("Vertical.TScrollbar", background=[("disabled", BG), ("active", "#737d8c")])
+        self.view = tk.Canvas(body, bg=BG, highlightthickness=0, bd=0, yscrollincrement=1)
+        self.scroll = ttk.Scrollbar(body, orient="vertical", command=self.view.yview)
+        self.scroll.pack(side="right", fill="y")
+        self.view.pack(side="left", fill="both", expand=True)
+        self.view.config(yscrollcommand=self.scroll.set)
+        self.inside = tk.Frame(self.view, bg=BG)
+        self.window = self.view.create_window(0, 0, window=self.inside, anchor="nw")
+        self.view.bind("<Configure>", lambda e: (self.view.itemconfig(self.window, width=e.width), self.arrange()))
+        self.inside.bind("<Configure>", lambda _: self.view.config(scrollregion=self.view.bbox("all")))
+        root.bind_all("<MouseWheel>", lambda e: self.move(-e.delta * z(90) / 120))
+        for key, far in (("<Prior>", -0.9), ("<Next>", 0.9)):
+            root.bind(key, lambda _, far=far: self.move(far * self.view.winfo_height()))
+        root.bind("<Home>", lambda _: self.view.yview_moveto(0))
+        root.bind("<End>", lambda _: self.view.yview_moveto(1))
+        root.bind_all("<FocusIn>", self.reveal)
+
         self.cards = [Card(self, v) for v in VIDEOS]
-        for c in self.cards:
-            c.pack(fill="x", padx=self.z(14), pady=(self.z(10), 0))
-        self.note = tk.Label(root, bg=BG, fg=SOFT, font=("Segoe UI", 9), anchor="w", justify="left", wraplength=self.z(590))
-        self.note.pack(fill="x", padx=self.z(16), pady=self.z(8))
-        self.message = ""
-        root.update_idletasks()
-        w, h = self.z(640), root.winfo_reqheight()
-        root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{max(0, (root.winfo_screenheight() - h) // 3)}")
-        root.resizable(True, False)
+        self.title = self.label(self.inside, "Quick looks", 11, SOFT)
+        for variable in (self.cat, self.clean, self.orbit):
+            variable.trace_add("write", lambda *_: (self.say(""), self.save(), self.tick(again=False)))
+        w, h = z(780), min(z(900), root.winfo_screenheight() - z(90))
+        root.minsize(z(680), z(320))
+        root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{max(0, root.winfo_screenheight() - z(80) - h) // 3}")
+        root.protocol("WM_DELETE_WINDOW", self.close)
         self.tick()
 
+    # -------- looks
+    def label(self, parent, text, size, colour, bold=False):
+        return tk.Label(parent, text=text, bg=parent["bg"], fg=colour, padx=0, pady=0, bd=0, anchor="w", justify="left",
+                        font=("Segoe UI Semibold" if bold else "Segoe UI", size))
+
+    def button(self, row, text, command, side="left", size=10):
+        z = self.z
+        b = tk.Button(row, text=text, command=command, font=("Segoe UI", size), bg=TROUGH, fg=INK, activebackground="#4a515d",
+                      activeforeground=INK, disabledforeground="#717985", relief="flat", bd=0, padx=z(12), pady=z(size - 6),
+                      highlightthickness=1, highlightbackground=row["bg"], highlightcolor=AMBER, cursor="hand2")
+        b.pack(side=side, padx=(0, z(6)) if side == "left" else (z(6), 0))
+        return b
+
+    def chips(self, row, names, variable, size):
+        """Choose one of a few."""
+        for value, text in names.items():
+            tk.Radiobutton(row, text=text, value=value, variable=variable, indicatoron=False, font=("Segoe UI", size), bg=row["bg"],
+                           fg=INK, selectcolor="#6b5730", activebackground="#4a515d", activeforeground=INK, relief="flat", bd=0,
+                           offrelief="flat", padx=self.z(10), pady=self.z(3), highlightthickness=1, highlightbackground=TROUGH,
+                           highlightcolor=AMBER, cursor="hand2").pack(side="left", padx=(0, self.z(4)))
+
+    def arrange(self, anew=False):
+        """One column of cards, or two in a wide window."""
+        z = self.z
+        columns = 2 if self.view.winfo_width() >= z(1440) else 1
+        if columns == self.columns and not anew:
+            return
+        self.columns = columns
+        for i in (0, 1):
+            self.inside.columnconfigure(i, weight=int(i < columns), uniform="cards" if i < columns else "")
+        gap = lambda i: dict(sticky="nsew", padx=(z(14) if i % columns == 0 else 0, z(14)), pady=(z(10), 0))
+        for i, c in enumerate(self.cards):
+            c.grid(row=i // columns, column=i % columns, **gap(i))
+        if self.previews:
+            self.title.grid(row=10, column=0, columnspan=columns, sticky="w", padx=z(16), pady=(z(16), 0))
+        else:
+            self.title.grid_remove()
+        for i, p in enumerate(self.previews):
+            p.grid(row=11 + i // columns, column=i % columns, **gap(i))
+
+    def move(self, pixels):
+        if self.inside.winfo_height() > self.view.winfo_height():
+            self.view.yview_scroll(round(pixels), "units")
+
+    def reveal(self, event):
+        """Tab can reach a button outside the visible part: bring it in."""
+        w = event.widget
+        if not isinstance(w, (tk.Button, tk.Radiobutton)) or not str(w).startswith(str(self.inside)):
+            return
+        y, high, seen = w.winfo_rooty() - self.view.winfo_rooty(), w.winfo_height(), self.view.winfo_height()
+        if y < 0:
+            self.move(y - self.z(20))
+        elif y + high > seen:
+            self.move(y + high - seen + self.z(20))
+
+    # -------- jobs
+    def shares(self, job, before):
+        """Will another video have the walk this one begins with? One that is finished, or comes before it in line."""
+        others = [k for k in WALKS if k != job["key"]] if job["key"] in WALKS else []
+        if any(j["key"] in others and (j["cat"], j["clean"]) == (job["cat"], job["clean"]) for j in before):
+            return True
+        made = [look(job["cat"], VIDEO[k], job["orbit"]) for k in others]
+        return any(s["stage"] in ("done", "unmade") and (s["look"].get("version"), s["look"].get("clean")) == (self.version, job["clean"])
+                   for s in made)
+
+    def minutes(self, job, before=()):
+        v, frames = VIDEO[job["key"]], VIDEO[job["key"]]["poses"]
+        if job["key"] == "cinematic" and job["orbit"] == "back":
+            frames = ROUND_FRAMES
+        if job["kind"] in QUICK:
+            return 1 + (4 * pace("fast") if job["kind"] == "pictures" else frames / 2 * 2.7) / 60
+        if job["kind"] == "encode":
+            return 1
+        if job["kind"] == "resume":
+            s = look(job["cat"], v, job["orbit"])
+            frames *= 1 - s["ready"] / s["total"]
+        elif job["kind"] == "render" and self.shares(job, before):
+            frames -= SHARED
+        return 1 + (frames * pace(job["clean"]) + ENCODE_SECONDS) / 60
+
+    def same(self, a, b):
+        """The same video of the same cat; a render, its continuation and its encoding are one thing."""
+        what = lambda j: (j["cat"], shot(j["key"], j["orbit"]), j["kind"] if j["kind"] in QUICK else "render")
+        return what(a) == what(b)
+
+    def waiting(self, job):
+        return any(self.same(job, j) for j in self.queue)
+
+    def doing(self, job):
+        return bool(self.proc and self.same(job, self.job))
+
+    def ask(self, *jobs, start_all=False):
+        """Put jobs in line; asking for one that already waits takes it out again."""
+        self.say("")
+        self.hold = self.hold and bool(self.queue) and not start_all
+        for job in jobs:
+            if self.waiting(job):
+                self.queue = [j for j in self.queue if not self.same(job, j)]
+            elif self.hold and not self.busy():                             # this one now; the others still wait for Start
+                self.queue.insert(0, job)
+                self.start(job)
+            else:
+                self.queue.insert(0 if job["kind"] == "resume" else len(self.queue), job)
+        self.save()
+        self.tick(again=False)
+
+    def ask_all(self, cameras=False):
+        """Line up the four videos of the chosen cat, or its cinematic with all three cameras. What is up to date is left out."""
+        cat, wanted = CATS[self.cat.get()].lower(), [(self.cards[-1], o) for o in ORBITS] if cameras else [(c, self.orbit.get()) for c in self.cards]
+        jobs = []
+        for c, orbit in wanted:
+            s = look(self.cat.get(), c.v, orbit)
+            job = c.job(c.kind(s), orbit, s)
+            if not (s["stage"] in LIVE or s["stage"] == "done" and c.fits(s) or self.waiting(job) or self.doing(job)):
+                jobs.append(job)
+        if not jobs and self.queue and self.hold:
+            self.go()
+            return
+        if not jobs:
+            self.say(f"These videos of the {cat} cat are finished with this quality, or on their way.")
+            self.tick(again=False)
+            return
+        times = [self.minutes(j, jobs[:n]) for n, j in enumerate(jobs)]
+        if messagebox.askokcancel("Render all", f"Render these videos of the {cat} cat?\n\n" + "\n".join(
+                f"•  {called(j).split(' · ', 1)[1]}, about {about(t)}" for j, t in zip(jobs, times))
+                + f"\n\nTogether about {about(sum(times))}, at {CLEAN[self.clean.get()].lower()} quality. The current "
+                "videos stay in place until the new ones are ready.", parent=self.root):
+            self.ask(*jobs, start_all=True)
+
+    def busy(self):
+        return bool(self.proc or running() or any(s["stage"] in LIVE for s in previews()))
+
+    def start(self, job):
+        exe = find_blender()
+        if not exe:
+            self.hold = True
+            self.say("Blender was not found in Program Files.")
+            return
+        self.queue.remove(job)
+        at, v, quick = folder(job["cat"]), VIDEO[job["key"]], job["kind"] in QUICK
+        os.makedirs(os.path.join(at, "previews"), exist_ok=True)
+        self.log = os.path.join(at, "previews", f"{shot(job['key'], job['orbit'])}_{job['kind']}.log") if quick else \
+            os.path.join(at, f"progress_{shot(job['key'], job['orbit'])}.log")
+        do = {"render": ["--render"], "resume": ["--render", "--resume"], "encode": ["--encode-only"]}.get(job["kind"], ["--" + job["kind"]])
+        cmd = [exe, "-b", "--python-exit-code", "1", "-P", RIG, "--", *do, "--out", at, "--coat", job["cat"],
+               "--clean", job["clean"], "--orbit", job["orbit"], *v["args"], *opt.args.split()]
+        with open(self.log, "w") as fh:
+            self.proc = subprocess.Popen(cmd, cwd=HERE, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                         creationflags=NO_WINDOW)
+        self.job, self.stopped = job, False
+        self.save()
+
+    def stop(self, name, pid, after):
+        more = "\n\nWhat waits in line stays there until you press Start." if self.queue else ""
+        if messagebox.askokcancel("Stop", f"Stop {name}?\n\n{after}{more}", parent=self.root):
+            self.stopped = self.hold = True
+            at = pid()                              # it may have finished while the question was open
+            if at and blender_alive(at):
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(at)], creationflags=NO_WINDOW)
+            elif self.proc and self.proc.poll() is None:
+                self.proc.kill()
+            self.tick(again=False)
+
+    def go(self):
+        self.hold = False
+        self.say("")
+        self.tick(again=False)
+
+    def save(self):
+        try:
+            os.makedirs(opt.dir, exist_ok=True)
+            with open(self.memory, "w", encoding="utf-8") as fh:
+                json.dump(dict(cat=self.cat.get(), clean=self.clean.get(), orbit=self.orbit.get(), queue=self.queue), fh, indent=1)
+        except OSError:
+            pass
+
+    def close(self):
+        if self.queue and not self.hold:
+            stay = messagebox.askyesnocancel("Videos are waiting", f"{len(self.queue)} more in line. They start only while this window is "
+                                             "open.\n\nKeep it open, but out of the way?", parent=self.root)
+            if stay is None:
+                return
+            if stay:
+                self.root.iconify()
+                return
+        self.root.destroy()
+
+    def open_player(self, page):
+        camera = f"camera={self.orbit.get()}" if page == "v=cinematic" and self.orbit.get() != "circle" else ""
+        query = "&".join(part for part in (page, camera, f"cat={self.cat.get()}" if self.cat.get() != "brown" else "") if part)
+        url = "file:///" + os.path.join(HERE, "play.html").replace("\\", "/") + (f"?{query}" if query else "")
+        for root in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")):
+            chrome = os.path.join(root, "Google", "Chrome", "Application", "chrome.exe")
+            if os.path.exists(chrome):
+                subprocess.Popen([chrome, f"--app={url}", "--window-size=1280,720"])
+                return
+        webbrowser.open(url)
+
+    # -------- every second
     def say(self, text):
         self.message = text
 
+    def list_queue(self, now):
+        """Two lines under the choices: what is being made, and what waits."""
+        z, shown = self.z, (now and now[0], bool(self.hold), [called(j) for j in self.queue])
+        if shown != self.listed:
+            self.listed = shown
+            for w in self.strip.winfo_children():
+                w.destroy()
+            self.now = None
+            if now:
+                row = tk.Frame(self.strip, bg=BG)
+                row.pack(fill="x", pady=(z(8), 0))
+                self.label(row, "Now", 10, AMBER, bold=True).pack(side="left", padx=(0, z(8)))
+                self.label(row, now[0], 10, INK, bold=True).pack(side="left", padx=(0, z(12)))
+                self.now = self.label(row, "", 10, SOFT)
+                self.now.pack(side="left")
+            if self.queue:
+                row = tk.Frame(self.strip, bg=BG)
+                row.pack(fill="x", pady=(z(6), 0))
+                self.label(row, "Next" if not self.hold else "Waiting", 10, AMBER, bold=True).pack(side="left", padx=(0, z(8)))
+                if self.hold:
+                    self.button(row, "Start", self.go, size=9)
+                for j in self.queue[:3]:
+                    self.button(row, called(j) + "  ✕", lambda j=j: self.ask(j), size=9)
+                if len(self.queue) > 3:
+                    self.label(row, f"and {len(self.queue) - 3} more", 9, SOFT).pack(side="left")
+        if now and self.now:
+            self.now.config(text=now[1])
+
     def tick(self, again=True):
+        try:
+            self.refresh()
+        finally:                                                            # whatever happens, look again in a second
+            if again:
+                self.root.after(1000, self.tick)
+
+    def refresh(self):
+        if self.proc and self.proc.poll() is not None:                      # one we started has ended
+            if self.proc.returncode and not self.stopped:
+                self.say((self.message + "\n" if " stopped: " in self.message else "")
+                         + f"{called(self.job)} stopped: {reason(self.log)}\nFull log: {self.log}")
+            self.proc = self.job = None
+        if self.seen != modified(RIG):                                      # the cat was changed while this window is open
+            self.seen, self.version = modified(RIG), version()
+        states, now = previews(), None
+        at_work = running()
+        live = [s for s in states if s["stage"] in LIVE]
+        if self.queue and not self.hold and not (self.proc or at_work or live):
+            self.start(self.queue[0])
         for c in self.cards:
-            c.state = look(c.v)
-        busy = [c for c in self.cards if c.state["stage"] in ("building", "rendering", "encoding") or c.proc]
+            c.state = look(self.cat.get(), c.v, self.orbit.get())
+        if [s["key"] for s in states] != [p.key for p in self.previews]:
+            for p in self.previews:
+                p.destroy()
+            self.previews = [Preview(self, s) for s in states]
+            self.arrange(anew=True)
+        for p, p.state in zip(self.previews, states):
+            p.refresh()
         for c in self.cards:
-            c.refresh(any(b is not c for b in busy))
-        live = [c for c in self.cards if c.live]
-        self.root.title(f"{live[0].pct['text']} {live[0].v['name']} · Cat render" if live else "Cat render")
-        self.note.config(text=self.message or ("You can close this window and the render keeps going. While it is open, "
-                                               "it keeps the PC awake." if live else "One video renders at a time."))
-        self.root.update_idletasks()                                        # a longer message needs a taller window
-        if self.root.winfo_height() != self.root.winfo_reqheight():
-            self.root.geometry(f"{max(self.root.winfo_width(), self.z(620))}x{self.root.winfo_reqheight()}")
+            c.refresh()
+        if at_work:
+            cat, v, orbit = at_work[0]
+            s = look(cat, v, orbit)
+            now = called(dict(cat=cat, key=v["key"], kind="render", orbit=orbit)), says(s) if s["stage"] in LIVE else "", s
+        elif live:
+            now = live[0]["name"], says(live[0]), live[0]
+        elif self.proc:
+            now = called(self.job), "Starting Blender…", None
+        self.list_queue(now)
+        self.root.title((f"{int(100 * now[2]['ready'] / now[2]['total'])}% " if now and now[2] else "") + (f"{now[0]} · " if now else "") + "Cat render")
+        self.note.config(text=self.message or ("You can close this window and the render keeps going. While it is open, it keeps the PC awake "
+                                               "and starts what is next in line." if now else "One thing renders at a time. Ask for more and "
+                                               "they wait in line."))
         # ask Windows not to sleep while a render is running (undone when it ends or the window closes)
-        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if live else 0x80000000)
-        if again:
-            self.root.after(1000, self.tick)
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if now else 0x80000000)
 
 
 if __name__ == "__main__":

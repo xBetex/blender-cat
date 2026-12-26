@@ -1,26 +1,27 @@
-"""Rig a sculpted cat model (see model/README.md) and walk it with the cat44 gait.
-
-cat44 is an earlier 2D cat of this project, drawn in the browser; catrig.py is its walk, ported to Python.
+"""Rig a sculpted cat model (see model/README.md) and let it walk (gait.py), stop (pause.py) and sit (sit.py).
 
     blender -b --python rig_model.py -- --render                 side view, 208 frames and its two videos
-    blender -b --python rig_model.py -- --cinematic --render     orbiting camera, 312 frames and its two videos
+    blender -b --python rig_model.py -- --cinematic --render     moving camera, 312 frames and its two videos
     blender -b --python rig_model.py -- --pause --render         side view with a stop and a look at the viewer, 416 frames
     blender -b --python rig_model.py -- --sit --render           side view with a sit-down, 520 frames
     blender -b --python rig_model.py -- --stills 1,14,27,40      single pictures
+    blender -b --python rig_model.py -- --sit --preview          a quick look at any of them (or --pictures)
 or use the window: render_ui.pyw (Windows)
 
 How the walk is transferred:
   * The skeleton sits on the mesh's own joints, found by slicing the mesh (FORE, HIND, SPINE, TAIL).
-  * Body: cat44's bob and pitch (calmer: bob 1, pitch 1.5) move the torso as one rigid piece.
-  * Paws follow cat44's footfalls, scaled by K mesh units per cat44 px: same timing, swing,
-    lift and paw roll. Each leg is then solved with the mesh's own bone lengths, so no bone stretches.
+  * Paws go where gait.py puts them: each back paw into the print of the front paw on its side.
+  * The thigh follows one smooth curve; the shin and the foot are solved to reach the paw with the mesh's own bone
+    lengths, so no bone stretches. The front legs hang from shoulders that glide along the ribs.
+  * Body: it sways over the leg that carries it, and the rump turns with the back legs.
   * Tail: its own curve and moods (tail.py), laid along the mesh tail's bone lengths.
-  * Head: steadied against the body pitch (cat44's head gimbal).
+  * Head: steadied against the body's motion.
 On top of that: particle fur (fur_maps), eyes, eyelids and whiskers (add_eyes, add_lids, add_whiskers).
 """
 import argparse
 from array import array
 import math
+import functools
 import glob
 import json
 import os
@@ -37,7 +38,8 @@ from mathutils import Quaternion, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import catrig  # noqa: E402
+import gait  # noqa: E402
+import eyes  # noqa: E402
 import pause  # noqa: E402
 import sit  # noqa: E402
 import tail  # noqa: E402
@@ -81,13 +83,22 @@ ap.add_argument("--stills", type=lambda t: [count(f) for f in t.split(",")], def
 ap.add_argument("--render", action="store_true")
 ap.add_argument("--res", type=size, default="1280x720")
 ap.add_argument("--samples", type=count, default=20)
-ap.add_argument("--coat", default="brown", choices=["brown", "ginger"],
-                help="brown = re-tint the ginger texture toward a brown mackerel tabby (see COATS)")
+ap.add_argument("--coat", default="brown", choices=["brown", "ginger", "gray", "gray-tabby"],
+                help="the cat's colours (see COATS). Each cat has its own folder in renders; the brown one's is model")
 ap.add_argument("--cam", type=float, default=12, help="camera yaw in degrees from pure profile")
-ap.add_argument("--out", default=os.path.join(HERE, "renders", "model"))
+ap.add_argument("--clean", default="fast", choices=["fast", "fine"],
+                help="how the last grain is taken out: fine is a little calmer and takes nearly twice as long")
+ap.add_argument("--out", default="")
 ap.add_argument("--save", default="")
 ap.add_argument("--cinematic", action="store_true",
-                help="orbit camera around the cat (3 walk loops, 10.4 s) instead of the fixed side view")
+                help="a camera that moves around the cat instead of the fixed side view")
+ap.add_argument("--orbit", default="swing", choices=["swing", "back", "circle"],
+                help="--cinematic: swing from the side view to the front and beyond, and back (10.4 s), go round behind it and come back "
+                "(13.9 s), or circle it, always the same way (10.4 s)")
+ap.add_argument("--preview", action="store_true",
+                help="instead of --render, a quick look: this video at half size with every other frame")
+ap.add_argument("--pictures", action="store_true",
+                help="instead of --render, a quick look: four moments of this video in full quality, on one sheet")
 ap.add_argument("--pause", action="store_true",
                 help="side view for play.html?walk=1: one plain walk loop, then three in which the cat stops and looks")
 ap.add_argument("--sit", action="store_true",
@@ -103,7 +114,7 @@ ap.add_argument("--frames", type=count, default=0, help="quick test: render only
 ap.add_argument("--resume", action="store_true", help="--render: keep the frames already there, render the missing")
 ap.add_argument("--ffmpeg", default="", help="path to ffmpeg (default: PATH, then C:\\ffmpeg\\bin)")
 args = ap.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
-args.out = os.path.abspath(args.out)
+args.out = os.path.abspath(args.out or os.path.join(HERE, "renders", "model" if args.coat == "brown" else args.coat))
 
 
 def find_model():
@@ -118,32 +129,49 @@ def find_model():
 MESH, TEX = find_model()
 
 SM = 0.25 / 6.33            # mesh units -> metres (withers 25 cm)
-K = 0.045                   # mesh units per cat44 px of motion
 BODY_DROP = 0.3             # walk a little lower than the stiff standing pose, so the legs flex
-CFG = dict(catrig.CFG, bob=1.0, pitch=1.5)
 FPS = 30
-STRIDE_FRAMES = 52          # 2*pi / 0.06 per 1/60 s = 104.7 frames at 60 fps -> 52 at 30 fps
+STRIDE_FRAMES = gait.STRIDE
 CYCLES = 2
 FUR_LEN = 0.0165            # longest body fur, metres
 WALK = STRIDE_FRAMES * CYCLES                                    # one walk loop
 if args.cinematic + args.pause + args.sit > 1:
     stop("--cinematic, --pause and --sit are different videos: choose one")
+if args.preview + args.pictures + (args.render or args.encode_only) > 1:
+    stop("--preview, --pictures and --render are different jobs: choose one")
 SHOT = "cinematic" if args.cinematic else "pause" if args.pause else "sit" if args.sit else "loop"         # frame folder
-TOTAL = WALK * dict(loop=2, cinematic=3, pause=4, sit=5)[SHOT]   # whole walk loops, so every video loops
+TOTAL = WALK * dict(loop=2, cinematic=4 if args.orbit == "back" else 3, pause=4, sit=5)[SHOT]      # whole walk loops, so every video loops
 CLIP = dict(pause=pause, sit=sit).get(SHOT)                      # the clip in which the cat stops, if there is one,
 CLIP_AT = WALK + 1                                               # and the frame where it takes over from the walk
-# One slow blink per video: first frame, then frames to close, rest and reopen. The cinematic's ends as the cat meets
-# the camera; the side view's falls in its second walk loop, so the first can be reused around it (see main).
-BLINK = (CLIP_AT + CLIP.BLINK[0], *CLIP.BLINK[1:]) if CLIP else (WALK + 20, 22, 12, 34) if SHOT == "loop" else (44, 22, 12, 34)
+# Blinks: first frame, then frames to close, rest and reopen. The side view's slow one falls in its second walk loop, so
+# the first can be reused around it (see twins). The cinematic's comes when the camera is in front of the cat.
+BLINKS = ([(CLIP_AT + first, *rest) for first, *rest in CLIP.BLINKS] if CLIP else [(WALK + 20, 22, 12, 34)] if SHOT == "loop" else
+          [(72, 22, 12, 34), (258, *eyes.QUICK), (330, *eyes.QUICK)] if args.orbit == "back" else
+          [(44, 22, 12, 34), (154, *eyes.QUICK), (241, *eyes.QUICK)])
 # Ear flicks: (first frame, ear: 1 near the camera, -1 far). In the side view it falls in the first walk loop, at a
 # moment whose twin in the second loop is inside the blink, so no extra frame has to be rendered for it.
-TWITCHES = dict(loop=[(48, 1)], cinematic=[(18, 1), (206, -1)])
-TWITCH = [(CLIP_AT + t, side) for t, side in CLIP.TWITCH] if CLIP else TWITCHES[SHOT]
+TWITCHES = dict(loop=[(48, 1)], pause=[(CLIP_AT + t, side) for t, side in pause.TWITCH],
+                sit=[(CLIP_AT + t, side) for t, side in sit.TWITCH])
+TWITCH = [(18, 1), (206, -1)] if args.cinematic else TWITCHES[SHOT]
 FLICK = (0, .3, .85, 1, .72, .38, .22, .42, .52, .4, .25, .13, .05, 0)          # one flick and a smaller echo, per frame
 VIDEO = "cat_model_" + ("walk" if SHOT == "loop" else SHOT)
 LAST = min(TOTAL, args.frames or TOTAL)
+if args.cinematic and args.orbit != "circle":                    # a video for each camera; plain "cinematic" is the circle
+    SHOT, VIDEO = f"{SHOT}_{args.orbit}", f"{VIDEO}_{args.orbit}"
 if args.frames:
     SHOT, VIDEO = SHOT + "_test", VIDEO + "_test"
+QUICK = "preview" if args.preview else "pictures" if args.pictures else ""
+QUICK_FRAMES = (range(1, LAST + 1, 2) if args.preview else
+                dict(loop=(14, 40, 66, 150), pause=(27, 180, 245, 330), sit=(27, 222, 290, 322)).get(
+                    SHOT, [round(TOTAL * at) for at in (0.02, 0.25, 0.4, 0.55)]))
+if QUICK:
+    NOTE = dict(shot=SHOT.split("_")[0], orbit=args.orbit if args.cinematic else None, coat=args.coat, kind=QUICK,
+                name=f"{args.coat} cat, {SHOT}", total=len(QUICK_FRAMES), pid=os.getpid())
+    SHOT, VIDEO = f"{SHOT}_{QUICK}", f"{VIDEO}_{QUICK}"
+# What the frames look like. Frames made with another look are never mixed into a video. Raise the version when a change to
+# the cat would show next to the videos made before it.
+LOOK = dict(version=3, coat=args.coat, res=list(args.res), samples=args.samples, clean=args.clean, fur=args.fur, hairs=args.hairs,
+            cam=args.cam, **(dict(orbit=args.orbit) if args.cinematic else {}))
 if max(args.stills, default=0) > TOTAL:
     stop(f"--stills: this video has frames 1 to {TOTAL}")
 
@@ -219,10 +247,11 @@ SOLE = {k: tuple(reshape(*p)[:2] for p in line) for k, line in SOLE.items()}
 TAIL = [reshape(*p)[:2] for p in TAIL]
 PIVOT = reshape(*PIVOT)[:2]
 
-LEGS = [  # name, catrig key, kind, mesh side (+x = near the camera)
-    ("fr", "nearFore", "fore", 1), ("fl", "farFore", "fore", -1),
-    ("br", "nearHind", "hind", 1), ("bl", "farHind", "hind", -1),
+LEGS = [  # name, key in gait.py, kind, mesh side (+x = near the camera)
+    ("fr", "FR", "fore", 1), ("fl", "FL", "fore", -1),
+    ("br", "BR", "hind", 1), ("bl", "BL", "hind", -1),
 ]
+DOWNWARD = dict(elbow=0.35, wrist=0.88, knee=0.3, hock=0.75, ankle=1.0, toe=1.0)     # how much of the paw's sideways place a joint shares
 
 
 def W3(u, z, x=0.0):
@@ -230,7 +259,7 @@ def W3(u, z, x=0.0):
     return Vector((u * SM, -x * SM, z * SM))
 
 
-# ---------------------------------------------------------------- 2D helpers in (u, v) = (mesh y, -z), like cat44's (x, y)
+# ---------------------------------------------------------------- 2D helpers in (u, v) = (mesh y, -z)
 def uv(p):
     return (p[0], -p[1])
 
@@ -257,10 +286,6 @@ def unit(v):
     return (v[0] / d, v[1] / d)
 
 
-def P(d):
-    return (d["x"], d["y"])
-
-
 def ik2(root, target, l1, l2, pole):
     """Two-bone IK in 2D; the joint bends toward `pole` (a direction), or to one side of the leg (1 or -1)."""
     d = sub(target, root)
@@ -277,24 +302,9 @@ def ik2(root, target, l1, l2, pole):
     return best[1], end
 
 
-# ---------------------------------------------------------------- the walk, transferred onto the mesh
-def cycle_refs():
-    """Per-leg ankle reference (mean x over the stride, stance height) and the mean body pose."""
-    n = 120
-    poses = [catrig.pose(2 * math.pi * i / n, CFG) for i in range(n)]
-    refs = {}
-    for _, key, _, _ in LEGS:
-        xs = [p[key]["ankle"]["x"] for p in poses]
-        ys = [p[key]["ankle"]["y"] for p in poses]
-        refs[key] = (sum(xs) / n, max(ys))
-    mid = [((p["withers"]["x"] + p["pelvis"]["x"]) / 2, (p["withers"]["y"] + p["pelvis"]["y"]) / 2) for p in poses]
-    ang = [math.atan2(p["pelvis"]["y"] - p["withers"]["y"], p["pelvis"]["x"] - p["withers"]["x"]) for p in poses]
-    head = [P(p["head"]) for p in poses]
-    return refs, (sum(m[0] for m in mid) / n, sum(m[1] for m in mid) / n), sum(ang) / n, \
-        (sum(h[0] for h in head) / n, sum(h[1] for h in head) / n)
-
-
-REFS, MID0, ANG0, HEAD0 = cycle_refs()
+# ---------------------------------------------------------------- the walk, on this mesh
+THIGH = (math.radians(26), math.radians(8.0), math.radians(9))     # the thigh points forward: standing, more per unit the paw is
+                                                # ahead, and more in the air. A cat's hip turns through some 45 degrees
 GLANCE = (math.radians(22), math.radians(34))   # how far neck and head turn to look at the viewer
 
 
@@ -316,19 +326,17 @@ TURNS = {}                  # the turn of each tail bone in the pose worked out 
 def pose_joints(phase, t=None, straight=False):
     """Every joint at a gait phase. t: frames into the stop (pause.py or sit.py), or None while the cat simply walks.
     straight: with the tail as it was sculpted, straight back."""
-    pace, paws, swapped, glance, now = 1.0, None, None, 0.0, None
+    pace, paws, glance, now = 1.0, None, 0.0, None
     if t is not None:
         pace, paws, glance = CLIP.STOP.pace(t), CLIP.STOP.paws(t), CLIP.glance(t)
-        swapped = dict(paws, FR=paws["FL"], FL=paws["FR"])
         now = sit.state(t) if args.sit else None
-    c = catrig.pose(phase, CFG, pace=pace, paws=paws)
-    half = catrig.pose(phase + math.pi, CFG, pace=pace, paws=swapped)
+    paws = paws or gait.paws(phase)
+    trunk = gait.body(phase, pace)
     J = {}
-    # rigid body: cat44's pitch (about the mid-body) and bob, plus the lowered stance
-    mid = ((c["withers"]["x"] + c["pelvis"]["x"]) / 2, (c["withers"]["y"] + c["pelvis"]["y"]) / 2)
-    da = math.atan2(c["pelvis"]["y"] - c["withers"]["y"], c["pelvis"]["x"] - c["withers"]["x"]) - ANG0
+    # rigid body: each end rises and sinks on its own, and the stance is a little lower than the model's
+    da = math.atan2(trunk["rise_front"] - trunk["rise_back"], SPINE["pelvis"][0] - SPINE["chest"][0])
     breath = 0.016 * (1 - pace) * math.sin(phase * 0.5)                                # seen only while it stands
-    shift = ((mid[0] - MID0[0]) * K * 0.3, (mid[1] - MID0[1]) * K + BODY_DROP - breath)
+    shift = (0.0, BODY_DROP - breath - (trunk["rise_front"] + trunk["rise_back"]) / 2)
     piv = uv(PIVOT)
 
     def body(p2):
@@ -350,10 +358,9 @@ def pose_joints(phase, t=None, straight=False):
         def rear(p2):                                         # and the pelvis follows the end of the back
             return add(back["pelvis"], rot(sub(body(p2), pe0), tip["hips"]))
     for j in ("pelvis", "hips", "waist", "chest", "neck"):
-        J[j] = back[j] if now else body(uv(SPINE[j]))
+        J[j] = (back[j] if now else body(uv(SPINE[j])), trunk[j])
     # head and neck: steadied against the pitch, a slight nod
     nod = pace * 0.025 * math.sin(phase * 2 + 1.0)
-    hv = ((c["head"]["y"] - HEAD0[1]) * K * 0.5)
     neck_up = math.radians(sit.NECK_UP) * now["head"] if now else 0.0
     neck_v = rot(sub(uv(SPINE["headj"]), uv(SPINE["neck"])), da * 0.25 - NECK + neck_up)
     # looking around: a slow, uneven side-to-side turn with a soft bounce on each step.
@@ -361,7 +368,7 @@ def pose_joints(phase, t=None, straight=False):
     look = 0.75 * math.sin(phase * 0.5 + 0.3) + 0.35 * math.sin(phase * 1.5 + 1.1)
     side = (look + pace * 0.18 * math.sin(phase * 2 + 0.5)) * (1 - glance)
     nod += 0.04 * math.sin(phase + 2.0)                        # glance a little up and down while looking
-    headj = add(add(J["neck"], neck_v), (0, -shift[1] * 0.5 + hv))
+    headj = add(add(J["neck"][0], neck_v), (0, (trunk["rise_front"] + trunk["rise_back"] - BODY_DROP) / 2))
     J["headj"] = (headj, 0.16 * side)
     J["nose"] = (add(headj, rot(sub(uv(SPINE["nose"]), uv(SPINE["headj"])), nod - 0.24 + 0.07 * glance)), 0.42 * side)
     if glance:                                                 # turn to the viewer: the neck first, the head the rest
@@ -370,42 +377,41 @@ def pose_joints(phase, t=None, straight=False):
             (u1, v1), x1 = tip
             du, dx = u1 - u0, x1 - x0
             return (u0 + du * math.cos(angle) + dx * math.sin(angle), v1), x0 - du * math.sin(angle) + dx * math.cos(angle)
-        neck, tips = (J["neck"], 0.0), (J["headj"], J["nose"])
+        neck, tips = J["neck"], (J["headj"], J["nose"])
         J["headj"], J["nose"] = (turned(neck, tip, glance * GLANCE[0]) for tip in tips)
         J["nose"] = turned(J["headj"], J["nose"], glance * GLANCE[1])
     # legs
-    xs = {}
     for name, key, kind, side in LEGS:
-        L = FORE if kind == "fore" else HIND
-        leg = c[key]
-        ax, ay = REFS[key]
-        r_ank, r_toe = uv(L["ankle"]), uv(L["toe"])
-        rise = leg["ankle"]["y"] - ay
-        if key == "farFore":                       # cat44's far leg is short of reach in the air and drops 6 mm as it
-            rise = half["nearFore"]["ankle"]["y"] - REFS["nearFore"][1]      # lands: use the near one's height
-        A = add(r_ank, ((leg["ankle"]["x"] - ax) * K, rise * K))
-        # rolling onto the toes lifts the ankle: without this the toes would dip through the floor at lift-off
-        low = max(add(A, rot(sub(uv(s), r_ank), leg["pawAngle"]))[1] for s in SOLE[kind])
-        A = add(A, (0, -0.5 * (low + math.hypot(low, 0.02))))
-        T = add(A, rot(sub(r_toe, r_ank), leg["pawAngle"]))
+        L, p = FORE if kind == "fore" else HIND, paws[key]
+        r_ank, r_toe, pad = uv(L["ankle"]), uv(L["toe"]), uv(SOLE[kind][0])
+        up, turn, arc = gait.paw(kind, p)
+        carries = gait.load(kind, p)
+        floor = (pad[0] - p["ahead"], -up)                     # the paw rolls over the pads of its toes
+        A, T = (add(floor, rot(sub(q, pad), turn)) for q in (r_ank, r_toe))
         if kind == "fore":
             top, root, mid_j, end_j = "scap", "shoulder", "elbow", "wrist"
-            pole = (1.0, 0.25)                     # elbow points back
-            cat_end = P(leg["wrist"])
+            pole = (1.0, 0.25)                                 # elbow points back
         else:
             top, root, mid_j, end_j = None, "hip", "knee", "hock"
-            pole = (-1.0, 0.25)                    # stifle points forward
-            cat_end = P(leg["hock"])
+            pole = (-1.0, 0.25)                                # stifle points forward
         r_root, r_mid, r_end = uv(L[root]), uv(L[mid_j]), uv(L[end_j])
-        E = add(A, unit(sub(cat_end, P(leg["ankle"]))), length(sub(r_end, r_ank)))
         R = (front if kind == "fore" else rear)(r_root)
+        if kind == "fore":                                     # the shoulder blade glides along the ribs with the leg
+            up_near = side * L[root][2] * math.sin(trunk["roll_front"]) + 0.05 * (1 - pace) * (up > 0) * p["size"] * gait.hump(p["s"] or 0.0)
+            R = add(R, (-0.13 * p["ahead"] * pace, -up_near))
+            lean = 0.21 * p["ahead"] - (0.95 * p["size"] * gait.hump(p["s"], 0.8) if p["s"] is not None else 0.0)
+            E = add(A, rot(sub(r_end, r_ank), lean))
+        else:                                                  # the thigh leads, smoothly; shin and foot follow it
+            R = add(R, (-0.09 * p["ahead"] * pace, -side * L[root][2] * math.sin(trunk["roll_back"])))
+            fold = THIGH[0] + THIGH[1] * p["ahead"] + (THIGH[2] * p["size"] * gait.hump(p["s"], 1.2) if p["s"] is not None else 0.0)
+            knee = add(R, (-math.sin(fold), math.cos(fold)), length(sub(r_mid, r_root)))
+            E, _ = ik2(knee, A, length(sub(r_end, r_mid)), length(sub(r_end, r_ank)), (1.0, 0.0))
         out_x = 0.0
         if now and kind == "hind":                            # the feet step forward and lie down flat, the knees fold
-            paw = leg["paw"]
-            s = math.sin(math.pi * paw["s"]) * paw["size"] if paw["inAir"] else 0.0
-            roll = -0.6 * s
-            A2 = add(r_ank, ((paw["x"] - ax) * K, (paw["y"] - catrig.GROUND_Y) * K))
-            low = max(add(A2, rot(sub(uv(q), r_ank), roll))[1] for q in SOLE[kind])
+            s = math.sin(math.pi * p["s"]) * p["size"] if p["s"] is not None else 0.0
+            flat = -0.6 * s
+            A2 = add(r_ank, (-p["ahead"], -up))
+            low = max(add(A2, rot(sub(uv(q), r_ank), flat))[1] for q in SOLE[kind])
             A2 = add(A2, (0, -0.5 * (low + math.hypot(low, 0.02))))
             stand, lie = math.atan2(-18 - 11 * s, 5 - 6 * s), math.radians(sit.FOOT)
             e0 = math.atan2(E[1] - A[1], E[0] - A[0])
@@ -413,7 +419,7 @@ def pose_joints(phase, t=None, straight=False):
             ang += (lie - ang) * now["heels"][side]
             A = add(A, sub(A2, A), now["far"])
             E = add(A, (math.cos(ang), math.sin(ang)), length(sub(r_end, r_ank)))
-            T = add(A, rot(sub(r_toe, r_ank), leg["pawAngle"] + (roll - leg["pawAngle"]) * now["far"]))
+            T = add(A, rot(sub(r_toe, r_ank), turn + (flat - turn) * now["far"]))
             pole = 1                                          # the knee stays in front of the leg however far it folds
             out_x = sit.KNEE_OUT * d
         Mj, E2 = ik2(R, E, length(sub(r_mid, r_root)), length(sub(r_end, r_mid)), pole)
@@ -424,13 +430,16 @@ def pose_joints(phase, t=None, straight=False):
             Mj, E2 = add(R, (-math.cos(a), -math.sin(a)), length(sub(r_mid, r_root))), E
         pts = {root: R, mid_j: Mj, end_j: E2, "ankle": A, "toe": T}
         if top:
-            pts[top] = front(uv(L[top]))
+            pts[top] = add(front(uv(L[top])), (0.05 * p["ahead"] * pace, -0.12 * carries * pace))
+        sway = trunk["chest"] if kind == "fore" else trunk["pelvis"] * 0.85 + trunk["hips"] * 0.15
+        aside = p["wide"] + arc - L["ankle"][2]                # the paw keeps its place on the floor while the body sways
         for j, p2 in pts.items():
-            J[f"{name}_{j}"] = (p2, (L[j][2] + out_x * dict(knee=1.0, hip=0.35).get(j, 0.0)) * side)
+            low = DOWNWARD.get(j, 0.0)
+            J[f"{name}_{j}"] = (p2, (L[j][2] + aside * low + out_x * dict(knee=1.0, hip=0.35).get(j, 0.0)) * side + sway * (1 - low))
     # tail: the curve of tail.py, along the mesh tail's lengths
     mt = [uv(p) for p in TAIL]
     seg = [length(sub(mt[i + 1], mt[i])) for i in range(len(mt) - 1)]
-    at, x, done = rear(mt[0]), 0.0, 0.0
+    at, x, done = rear(mt[0]), trunk["pelvis"], 0.0
     J["tail0"] = (at, x)
     for i, L in enumerate(seg):
         s = (done + L / 2) / sum(seg)
@@ -521,12 +530,13 @@ LIP = [(0.0, 6.655, 6.62), (0.1, 6.625, 6.56), (0.2, 6.565, 6.50), (0.3, 6.505, 
 # The sculpted face is flat. Each line lifts (or sinks) a soft round patch on both sides: centre (u, z, half-width),
 # radius, height along the skin.
 RELIEF = [
-    ((-4.88, 6.70, 0.20), 0.30, 0.085),         # whisker pads
-    ((-4.80, 6.28, 0.0), 0.32, 0.07),           # chin
-    ((-3.75, 6.55, 0.95), 0.75, 0.16),          # cheeks
-    ((-4.15, 7.80, 0.42), 0.34, 0.07),          # brows
-    ((-4.55, 6.98, 0.34), 0.26, -0.07),         # hollows beside the nose
+    ((-4.86, 6.70, 0.22), 0.38, 0.075),         # whisker pads
+    ((-4.78, 6.28, 0.0), 0.38, 0.06),           # chin
+    ((-3.75, 6.42, 0.92), 1.0, 0.12),           # cheeks: wide and low, one curve from the ear to the jaw
+    ((-4.15, 7.80, 0.42), 0.45, 0.05),          # brows
+    ((-4.55, 6.98, 0.34), 0.34, -0.02),         # hollows beside the nose
 ]
+SOFTEN, SWELL = 80, 0.9                         # how much the creases are rounded, see soften()
 MUZZLE = 0.13                                   # and the whole muzzle comes this much further forward
 
 
@@ -555,6 +565,34 @@ def sculpt_face(cat):
         moved.append((v, Vector((ahead, 0, dz)) + n * out))
     for v, by in moved:                                           # afterwards: every step above needs the old shape
         v.co += by * SM
+    soften(cat, [v.index for v, _ in moved])
+
+
+def soften(cat, head):
+    """Round off the creases of the head, except the eyes' rims, the nose, the mouth and the ears. Averaging neighbours also
+    shrinks, so each pass is followed by one that swells the skin again: folds go, the shape stays."""
+    import numpy as np
+    me = cat.data
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    much = np.zeros(len(co))
+    for i in head:
+        v = me.vertices[i]
+        u, z, x = v.co.x / SM, v.co.z / SM, abs(v.co.y) / SM
+        eye = math.dist((u, z, x), EYE_C) - EYE_R
+        nose = smooth(0.12, 0.3, math.dist((u, z, x), (-4.95, 6.97, 0.1)))
+        mouth = 1 - smooth(0.16, 0.08, abs(lip(x) - 0.04 - z)) * smooth(0.62, 0.5, x) * smooth(-4.1, -4.25, u)
+        much[i] = smooth(0.03, 0.22, eye) * nose * mouth * smooth(-2.6, -3.0, u) * smooth(5.6, 5.9, z) * (1 - min(1, 2 * ear_part(v.co)))
+    ends = np.empty(len(me.edges) * 2, int)
+    me.edges.foreach_get("vertices", ends)
+    a, b = ends.reshape(-1, 2).T
+    beside = np.maximum(np.bincount(ends, minlength=len(co)), 1)
+    for step in (0.6, -0.6 * SWELL) * SOFTEN:
+        mean = np.stack([np.bincount(a, co[b, k], len(co)) + np.bincount(b, co[a, k], len(co)) for k in range(3)], 1) / beside[:, None]
+        co += (mean - co) * (step * much)[:, None]
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
 
 
 def nose_pad(co):
@@ -574,7 +612,7 @@ def lips(co):
 def tune_coat(cat, lids):
     """A second UV map used as two numbers per point (hair strands inherit UVs, not plain attributes):
     x = extra brightness, because the texture is painted almost black inside the back legs (and less on the tail tip);
-    y = what the dark rim painted round the eyes lacks to match the coat, added only while the eyes are shut."""
+    y = what the dark rim painted round the eyes lacks to match the coat: most of it is added always, all while they are shut."""
     from mathutils.kdtree import KDTree
     me = cat.data
     img = bpy.data.images.load(TEX, check_existing=True)
@@ -628,7 +666,11 @@ def tune_coat(cat, lids):
             eye = math.dist((u, z, x), EYE_C) - EYE_R             # brightened in proportion, so the markings stay
             pads = smooth(6.90, 6.78, z) * smooth(-4.45, -4.75, u) * smooth(0.03, 0.08, x) * (z > lip(x))
             chin = smooth(lip(x) - 0.12, lip(x) - 0.2, z) * smooth(-4.2, -4.5, u)
-            more += 0.45 * pads + 0.35 * chin + 0.55 * smooth(0.05, 0.10, eye) * smooth(0.24, 0.12, eye)
+            more += 0.45 * pads + 0.35 * chin + 0.4 * smooth(0.05, 0.10, eye) * smooth(0.42, 0.08, eye)
+            soft = 0.75 * smooth(-4.1, -4.45, u) * smooth(7.6, 7.25, z) * smooth(0.08, 0.2, abs(lip(x) - 0.04 - z)) * smooth(0.03, 0.12, eye)
+            if soft > 0.01 and not nose_pad(v.co):                # blur the painted edges beside the nose and under the eyes
+                near = skin.find_n(v.co, 120)
+                more += soft * (sum(lum[i] for _, i, _ in near) / len(near) / max(lum[v.index], 0.02) - 1)
         ring = 0.0
         if far[v.index] < 0.16:
             around = coat.find_n(v.co, 8)
@@ -652,9 +694,17 @@ COATS = {
     # the texture's own ginger, a little less saturated: light bouncing between the strands deepens the colour again
     "ginger": [(0.0, (34, 18, 11)), (0.045, (92, 52, 32)), (0.1, (134, 82, 50)), (0.18, (166, 118, 80)),
                (0.3, (194, 158, 124)), (0.5, (226, 208, 188))],
+    # one blue-gray all over; the painted stripes stay as faint ghosts, as on real gray cats
+    "gray": [(0.0, (40, 43, 50)), (0.045, (56, 60, 69)), (0.1, (74, 79, 90)), (0.18, (93, 99, 111)),
+             (0.3, (114, 120, 132)), (0.5, (146, 152, 163))],
+    # the same tabby in charcoal and silver
+    "gray-tabby": [(0.0, (17, 18, 21)), (0.045, (32, 34, 39)), (0.1, (66, 70, 78)), (0.18, (112, 117, 126)),
+                   (0.3, (155, 160, 168)), (0.5, (212, 215, 220))],
 }
-TAIL_TIP = dict(brown=0.62, ginger=0.3)         # how much darker the tip of the tail is
-NOSE = dict(brown=(114, 80, 72), ginger=(176, 116, 100))
+TAIL_TIP = {"brown": 0.62, "ginger": 0.3, "gray": 0.12, "gray-tabby": 0.62}       # how much darker the tip of the tail is
+NOSE = {"brown": (114, 80, 72), "ginger": (176, 116, 100), "gray": (74, 72, 80), "gray-tabby": (122, 86, 84)}
+SEAM = {"gray": 0.46, "gray-tabby": 0.27}       # how dark the lids' edge is against the coat; near 0 it looks drawn on
+EYES = {"gray": ((176, 128, 58), (150, 80, 28))}            # iris near the pupil and at its rim; the others are green to amber
 
 
 def coat_color(nt, eye_rim=False):
@@ -685,8 +735,8 @@ def coat_color(nt, eye_rim=False):
     val = math_node("MULTIPLY_ADD", lum.outputs["Val"], xy.outputs["X"], lum.outputs["Val"])
     if eye_rim:
         shut = nt.nodes.new("ShaderNodeValue").outputs["Value"]
-        for f in lid_frames():
-            shut.default_value = blink(f)
+        for f in range(TOTAL + 2):
+            shut.default_value = 0.7 + 0.3 * closed(f)
             shut.keyframe_insert("default_value", frame=f)
         val = math_node("ADD", val, math_node("MULTIPLY", xy.outputs["Y"], shut))
     nt.links.new(val, ramp.inputs["Fac"])
@@ -747,7 +797,7 @@ def fur_material():
     bs = nt.nodes["Principled BSDF"]
     bs.inputs["Roughness"].default_value = 0.7
     bs.inputs["Specular IOR Level"].default_value = 0.05
-    col, _ = coat_color(nt)
+    col, _ = coat_color(nt, eye_rim=True)
     # agouti: darker roots, full colour at the tips, and a little brightness variation per strand
     info = nt.nodes.new("ShaderNodeHairInfo")
     tone = nt.nodes.new("ShaderNodeMapRange")
@@ -883,7 +933,7 @@ def fur_maps(cat, bare=()):
             face *= off * (1 - nose_pad(v.co)) * (1 - lips(v.co))
             if face > 0.01 and v.index not in bare:
                 n = slope[v.index]
-                up = smooth(0.15, 0.5, n.z) * smooth(6.95, 7.1, z)
+                up = smooth(0.0, 0.65, n.z) * smooth(6.95, 7.1, z)
                 down = smooth(0.0, 0.4, -n.z) * smooth(lip(x), lip(x) - 0.15, z)
                 near = smooth(-0.06, 0.06, -v.co.y / SM)
                 for name, part in (("bridge", up), ("chin", down), ("muzzle_near", (1 - up - down) * near),
@@ -902,13 +952,16 @@ def fur_maps(cat, bare=()):
         n = slope[v.index]
         if z > 5.0:                                               # nape and rump fall away behind: long hair would stand off
             L *= 1 - 0.7 * smooth(0.1, 0.4, n.x) * smooth(0.2, 0.6, n.z) * smooth(-3.3, -2.7, u) * (1 - on_tail)
+            if z > 5.9:                                           # also on the small ridge where the neck meets the back
+                L += (min(L, 0.16) - L) * smooth(-2.9, -2.6, u) * smooth(-1.48, -1.6, u) * smooth(0.0, 0.3, n.z)
         if d * on_tail > 0.01:
             dens["tail"][v.index] = d * on_tail
             d *= 1 - on_tail
         w = clears("flank", n)
         steep = None                                              # takes over where `other` is too steep as well
+        high = 0.0
         if u < -2.6 and z > 5.9 and n.x < 0:
-            other = "brow" if z > 7.25 else "cheek"
+            other, high = "cheek", smooth(6.95, 7.6, z)          # combed up on the forehead, back on the cheek, mixed between
         elif n.z > 0.3 and n.x > -0.42:
             other = "crown" if u < -2.0 and z > 7.2 else "back"
         else:
@@ -916,7 +969,8 @@ def fur_maps(cat, bare=()):
             if z < 3.3:
                 steep = "shin"
         keep = clears(other, n) if steep else 1.0
-        for name, part in (("flank", w), (other, (1 - w) * keep), (steep, (1 - w) * (1 - keep))):
+        for name, part in (("flank", w), (other, (1 - w) * keep * (1 - high)), ("brow", (1 - w) * keep * high),
+                           (steep, (1 - w) * (1 - keep))):
             if d * part > 0.01:
                 dens[name][v.index] = d * part
         leng.add([v.index], L, "REPLACE")
@@ -1007,7 +1061,9 @@ def fur_region(cat, mat, name, lay, lift, count, seed):
 # Eyeballs fitted to the model's own sculpted eyes (mesh units; mirrored for the far side)
 EYE_C, EYE_R = (-4.054, 7.265, 0.342), 0.43     # (u, z, x) centre, radius
 EYE_AXIS = (-0.386, 0.048, 0.16)                # (u, z, x) direction of gaze: ahead and a little outward
-IRIS = math.radians(28)                         # half-angle of the iris; it nearly fills a cat's eye opening
+IRIS = math.radians(30)                         # half-angle of the iris; it nearly fills a cat's eye opening
+# The eyeball lies just behind the rim of the socket (radius 0.419 to 0.441), so it never shows through skin or lids
+BALL, CORNEA, BULGE = 0.408, 0.413, 0.028       # radius of the ball, of the clear shell over it, and its extra curve in front
 
 
 def group_mix(cat, verts):
@@ -1058,7 +1114,7 @@ def eye_socket(cat):
         rim = {v for v in vs if any(f.index not in seen for f in v.link_faces)}
         lids[side] = [v.index for v in rim]
         for v in vs - rim:
-            dig[v.index] = c + (v.co - c) * 0.72
+            dig[v.index] = c + (v.co - c) * 0.66
     bm.free()
     for i, co in dig.items():
         cat.data.vertices[i].co = co
@@ -1067,7 +1123,7 @@ def eye_socket(cat):
 
 
 def iris_image(n=512, span=1.35):
-    """Amber-green iris with fibres, a dark limbal ring and an upright slit pupil. span = half-width in iris radii."""
+    """Amber-green iris with fibres and a dark limbal ring. span = half-width in iris radii."""
     import numpy as np
     g = (np.arange(n) + 0.5) / n * 2 * span - span
     X, Y = np.meshgrid(g, g)
@@ -1079,15 +1135,12 @@ def iris_image(n=512, span=1.35):
     for k in (23, 41, 67, 97, 139):                            # fibres: angular waves that wander with radius
         fib += np.sin(k * th + rng.uniform(0, 6.28) + 1.6 * np.sin(r * rng.uniform(5, 9) + rng.uniform(0, 6.28))) / 5
     t = st(0.25, 0.95, r + 0.07 * fib)[..., None]
-    col = lin((122, 138, 80)) * (1 - t) + lin((152, 124, 66)) * t
+    inner, outer = EYES.get(args.coat, ((122, 138, 80), (152, 124, 66)))
+    col = lin(inner) * (1 - t) + lin(outer) * t
     col = col * (1 + 0.38 * fib * st(0.2, 0.5, r))[..., None]
-    col = col * (1 - 0.82 * st(0.8, 1.0, r))[..., None]        # limbal ring
+    col = col * (1 - 0.5 * st(0.8, 1.0, r))[..., None]         # limbal ring
     out = st(0.97, 1.05, r)[..., None]
-    col = col * (1 - out) + lin((38, 28, 23)) * out             # what little shows beyond the iris is dark
-    half = 0.27 * np.clip(1 - (np.abs(Y) / 0.8) ** 2.2, 0, 1)   # slit half-width at this height
-    pup = 1 - st(-0.02, 0.045, np.abs(X) - half)
-    pup = np.where(np.abs(Y) < 0.8, pup, 0)[..., None]
-    col = col * (1 - pup) + 0.0015 * pup
+    col = col * (1 - out) + lin((78, 71, 64)) * out             # what little shows beyond the iris
     px = np.ones((n, n, 4), np.float32)
     px[..., :3] = np.clip(col, 0, 1)
     img = bpy.data.images.new("Iris", n, n, float_buffer=True)
@@ -1106,8 +1159,47 @@ def eye_materials():
     tex = nt.nodes.new("ShaderNodeTexImage")
     tex.image = img
     tex.extension = "EXTEND"
-    nt.links.new(tex.outputs["Color"], bs.inputs["Base Color"])
-    nt.links.new(tex.outputs["Color"], bs.inputs["Emission Color"])
+
+    def calc(op, a, b=0.0, c=0.0):
+        m = nt.nodes.new("ShaderNodeMath")
+        m.operation = op
+        for i, v in enumerate((a, b, c)):
+            if hasattr(v, "node"):
+                nt.links.new(v, m.inputs[i])
+            else:
+                m.inputs[i].default_value = v
+        return m.outputs[0]
+    # the pupil: an upright slit, |x| < width * (1 - (|y| / 0.8) ^ 2.2), with a soft edge
+    at = nt.nodes.new("ShaderNodeUVMap")
+    xy = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(at.outputs["UV"], xy.inputs["Vector"])
+    wide, side, up = (nt.nodes.new("ShaderNodeValue").outputs[0] for _ in range(3))
+    for f in range(TOTAL + 2):                                 # the ball turns: iris and pupil travel over it as one
+        turn = eye_state(f)
+        side.default_value = -math.sin(math.radians(turn[0])) / math.sin(IRIS)
+        up.default_value = math.sin(math.radians(turn[1])) / math.sin(IRIS)
+        wide.default_value = turn[2]
+        for v in (wide, side, up):
+            v.keyframe_insert("default_value", frame=f)
+    x, y = (calc("SUBTRACT", calc("MULTIPLY_ADD", xy.outputs[k], 2 * span, -span), v) for k, v in (("X", side), ("Y", up)))
+    place = nt.nodes.new("ShaderNodeCombineXYZ")
+    for i, v in enumerate((x, y)):
+        nt.links.new(calc("MULTIPLY_ADD", v, 0.5 / span, 0.5), place.inputs[i])
+    nt.links.new(place.outputs[0], tex.inputs["Vector"])
+    x, y = calc("ABSOLUTE", x), calc("ABSOLUTE", y)
+    half = calc("MULTIPLY", wide, calc("SUBTRACT", 1.0, calc("POWER", calc("DIVIDE", y, 0.8), 2.2)))
+    edge = nt.nodes.new("ShaderNodeMapRange")
+    edge.interpolation_type = "SMOOTHSTEP"
+    edge.inputs["From Min"].default_value, edge.inputs["From Max"].default_value = -0.02, 0.045
+    nt.links.new(calc("SUBTRACT", x, half), edge.inputs["Value"])
+    see = nt.nodes.new("ShaderNodeMix")
+    see.data_type = "RGBA"
+    next(i for i in see.inputs if i.type == "RGBA" and i.name == "A").default_value = (0.0015, 0.0015, 0.0015, 1)
+    nt.links.new(edge.outputs["Result"], see.inputs[0])
+    nt.links.new(tex.outputs["Color"], next(i for i in see.inputs if i.type == "RGBA" and i.name == "B"))
+    eye = next(o for o in see.outputs if o.type == "RGBA")
+    nt.links.new(eye, bs.inputs["Base Color"])
+    nt.links.new(eye, bs.inputs["Emission Color"])
     bs.inputs["Emission Strength"].default_value = 0.05        # light gathered by the cornea
     bs.inputs["Roughness"].default_value = 0.6
     bs.inputs["Specular IOR Level"].default_value = 0.1
@@ -1142,29 +1234,27 @@ def add_eyes(cat, rig, lids):
         ax = W3(EYE_AXIS[0], EYE_AXIS[1], side * EYE_AXIS[2]).normalized()
         right = ax.cross(Vector((0, 0, 1))).normalized()
         up = right.cross(ax)
-        R = (EYE_R + 0.006) * SM
         mix = group_mix(cat, lids[side])
-        for kind in ("Ball", "Cornea"):
+        for kind, R in (("Ball", BALL * SM), ("Cornea", CORNEA * SM)):
             vs, uvs, fs = [], [], []
             for i in range(RINGS + 1):
                 a = CAP * i / RINGS
                 rho, h = R * math.sin(a), R * math.cos(a)
                 if kind == "Ball":
-                    rho, h = rho * 0.985, h * 0.985
-                    h = min(h, R * 0.985 * math.cos(IRIS))      # flat iris, set back behind the cornea
+                    h = min(h, R * math.cos(IRIS * 0.85))       # flat iris, set back behind the cornea
                 else:
                     q = max(0.0, 1 - (a / IRIS) ** 2)
-                    h += 0.035 * SM * q * q * (3 - 2 * q)       # the cornea's extra curve
+                    h += BULGE * SM * q * q * (3 - 2 * q)       # the cornea's extra curve
                 for j in range(SEG):
                     t = 2 * math.pi * j / SEG
                     x, y = rho * math.cos(t), rho * math.sin(t)
                     vs.append(c + ax * h + right * x + up * y)
-                    k = R * 0.985 * math.sin(IRIS) * span * 2
+                    k = R * math.sin(IRIS) * span * 2
                     uvs.append((x / k + 0.5, y / k + 0.5))
             for i in range(RINGS):
                 for j in range(SEG):
                     a, b = i * SEG + j, i * SEG + (j + 1) % SEG
-                    fs.append((a, a + SEG, b + SEG, b))
+                    fs.append((a, b, b + SEG, a + SEG))
             me = bpy.data.meshes.new(f"Eye{kind}")
             me.from_pydata(vs, [], fs)
             uvl = me.uv_layers.new(name="UVMap")
@@ -1177,42 +1267,38 @@ def add_eyes(cat, rig, lids):
             ob = bpy.data.objects.new(f"Eye{kind}.{'near' if side > 0 else 'far'}", me)
             bpy.context.scene.collection.objects.link(ob)
             ob.visible_shadow = kind == "Ball"
-            if kind == "Cornea":
-                ob.shape_key_add(name="open", from_mix=False)
-                kb = ob.shape_key_add(name="settled", from_mix=False)
-                kb.points.foreach_set("co", [x for v in vs for x in c + (v - c).normalized() * (R - 0.012 * SM)])
-                for f in lid_frames():
-                    kb.value = settle(blink(f))
-                    kb.keyframe_insert("value", frame=f)
             ride(ob, rig, [(range(len(vs)), mix)])
 
 
-SOFT_EYES = 0.35            # how far the lids hang during a look at the viewer
-LID_MEET = 0.70             # where the lids meet: the upper one does most of the travel, as on a real cat
+LID_MEET = 0.76             # where the lids meet: the upper one does most of the travel
 
 
-def blink(f):
-    """How closed the eyes are at frame f (0..1): ease shut, rest a moment, open more slowly. While the cat looks at
-    the viewer its lids hang a little, because wide-open eyes would stare."""
-    start, shut, rest, reopen = BLINK
-    ease = lambda v: (lambda t: t * t * (3 - 2 * t))(max(0.0, min(1.0, v)))
-    b = min(ease((f - start) / shut), 1 - ease((f - start - shut - rest) / reopen))
-    return max(b, SOFT_EYES * CLIP.glance(f - CLIP_AT)) if CLIP and f >= CLIP_AT else b
+def closed(f, u=1):
+    """How far a lid is closed at frame f, 0..1. u: 1 the upper lid, -1 the lower one."""
+    return eye_state(f)[3 if u > 0 else 4]
 
 
-def lid_frames():
-    """Every frame in which the lids move, and one more on either side."""
-    moving = [f for f in range(1, TOTAL + 1) if blink(f)]
-    return range(moving[0] - 1, moving[-1] + 2)
+@functools.lru_cache(None)
+def head_turn(t, clip):
+    """Where the head points, in degrees: toward the viewer's side, and up. t: frames into the walk loop or the clip."""
+    J = joints_at(CLIP_AT + t) if clip else pose_joints(2 * math.pi * (t % WALK) / STRIDE_FRAMES)
+    d = J["nose"] - J["headj"]                                 # forward is -X, the viewer's side is -Y
+    return math.degrees(math.atan2(-d.y, -d.x)), math.degrees(math.atan2(d.z, math.hypot(d.x, d.y)))
 
 
-def settle(b):
-    """The eye draws back a little as it starts to close (0..1), so the shut lids lie flush instead of bulging."""
-    return min(1.0, 2.5 * b)
+@functools.lru_cache(None)
+def eye_state(f):
+    """The eyes at frame f: turned to the near side and up (degrees), the pupil's half-width, the upper and lower lid."""
+    clip = bool(CLIP and f >= CLIP_AT)
+    t = f - CLIP_AT if clip else max(0, f - 1) % WALK
+    glance = CLIP.glance(t) if clip else 0.0
+    side, up = eyes.gaze(t, lambda s: head_turn(s, clip and 0 <= s < CLIP.STOP.length), eyes.looks(WALK, CLIP if clip else None))
+    look = [CLIP_AT + g for g in CLIP.GLANCE] if clip else None
+    return side, up, eyes.pupil(t, WALK, glance), *eyes.lids(f, BLINKS, up, look)
 
 
 def lid_material():
-    """The coat's own colours, darkening to a thin line along the lid's edge (vertex attribute "lid_line")."""
+    """The coat's own colours, a little darker along the lid's edge (vertex attribute "lid_line")."""
     m = bpy.data.materials.new("Eyelid")
     m.use_nodes = True
     nt = m.node_tree
@@ -1224,7 +1310,7 @@ def lid_material():
     at.attribute_name = "lid_line"
     dark = nt.nodes.new("ShaderNodeMapRange")
     dark.inputs["To Min"].default_value = 1.0
-    dark.inputs["To Max"].default_value = 0.07
+    dark.inputs["To Max"].default_value = SEAM.get(args.coat, 0.24)
     nt.links.new(at.outputs["Fac"], dark.inputs["Value"])
     hsv = nt.nodes.new("ShaderNodeHueSaturation")
     nt.links.new(dark.outputs["Result"], hsv.inputs["Value"])
@@ -1278,20 +1364,20 @@ def add_lids(cat, rig, lids):
         edge = {u: resample(chain[u]) for u in chain}
         meet = [edge[1][j].normalized().slerp(edge[-1][j].normalized(), LID_MEET) for j in range(COLS + 1)]
 
-        def rise(r, e, d, gap, b, away):
-            """The lid leaves the rim in a soft fold, but never dips below the eyeball (the rim lies deeper in places)."""
+        def rise(r, e, d, f, gap, b, away):
+            """The lid leaves the rim in a soft fold and comes to lie on the eyeball. d: where, f: how far along the way."""
             if b == 0:
                 return e
-            if r == 0:                                          # start just outside the rim, where the eyeball can show
-                out = (d + away * math.radians(3.5)).normalized() * (EYE_R + 0.008) * SM
+            if r == 0:                                          # start just outside the rim, hidden in the skin's edge
+                out = (d + away * math.radians(3.5)).normalized() * (e.length + 0.004 * SM)
                 return e.lerp(out, min(1.0, b * 8))
-            out, turn = surface(d, gap, b), e.angle(d)
-            size = max(e.length + (out.length - e.length) * st(0, math.radians(a), turn) for a in (3, 8))
-            return d * max(size, e.length + ((EYE_R + 0.008) * SM - e.length) * min(1.0, b * 40))
+            on, turn = surface(d, gap).length, e.angle(d)
+            size = e.length + (on - e.length) * max(st(0, math.radians(8), turn), f ** 4)
+            return d * max(size, e.length + (on - e.length) * min(1.0, b * 40))
 
-        def surface(d, gap, b):                                 # a point just over the cornea in direction d
+        def surface(d, gap):                                    # a point just over the cornea in direction d
             q = max(0.0, 1 - (d.angle(ax) / IRIS) ** 2)
-            return d * (EYE_R + 0.006 + 0.035 * q * q * (3 - 2 * q) * (1 - settle(b)) - 0.012 * settle(b) + gap) * SM
+            return d * (CORNEA + BULGE * q * q * (3 - 2 * q) + gap) * SM
 
         mix = group_mix(cat, lids[side])
         for u in (1, -1):
@@ -1302,12 +1388,15 @@ def add_lids(cat, rig, lids):
             def shape(b):
                 vs = []
                 for r in range(ROWS + 2):                       # the last row turns the lid's edge in to the eye
-                    f = b * (min(r, ROWS) if r != 1 else 0.05) / ROWS       # row 1 steps up right at the rim
+                    # row 1 steps up right at the rim; the middle of the lid lags, so its edge stays arched until it shuts
+                    follow = [b ** (1 + LID_ARCH * math.sin(math.pi * j / COLS)) * (min(r, ROWS) if r != 1 else 0.05) / ROWS
+                              for j in range(COLS + 1)]
                     for j in range(COLS + 1):
                         e = edge[u][j]
+                        f = follow[j] if r else 0.0
                         d = e.normalized().slerp(meet[j], f) if f > 0 else e.normalized()
-                        gap = 0.014 if r <= ROWS else 0.002
-                        vs.append(c + rise(r, e, d, gap, b, outward(e.normalized(), meet[j])))
+                        gap = 0.010 if r <= ROWS else 0.002
+                        vs.append(c + rise(r, e, d, f, gap, b, outward(e.normalized(), meet[j])))
                 return vs
             fs = [(r * (COLS + 1) + j, r * (COLS + 1) + j + 1, (r + 1) * (COLS + 1) + j + 1, (r + 1) * (COLS + 1) + j)
                   for r in range(ROWS + 1) for j in range(COLS)]
@@ -1321,29 +1410,22 @@ def add_lids(cat, rig, lids):
                     d = edge[u][j].normalized()
                     away = outward(d, meet[j])
                     uvs.append(skin_uv(c, (d + away * math.radians(LID_SKIN[0] + LID_SKIN[1] * min(r, ROWS) / ROWS)).normalized()))
-            for r in range(0, len(uvs), COLS + 1):              # keep clear of the pale border along a texture seam
-                for j in range(2, COLS - 2):
-                    if (uvs[r + j + 1] - uvs[r + j]).length > 0.03:
-                        uvs[r + j - 1] = uvs[r + j] = uvs[r + j - 2]
-                        uvs[r + j + 1] = uvs[r + j + 2] = uvs[r + j + 3]
-                        break
+            light = texture_light(uvs)                          # the lid itself in one usual tone, without stripes
+            order = sorted(range(len(uvs)), key=light.__getitem__)
+            plain = uvs[order[int(len(uvs) * 0.85)]]
             uvl = me.uv_layers.new(name=me0.uv_layers.active.name)
             for lp in me.loops:
-                uvl.data[lp.index].uv = uvs[lp.vertex_index]
-            for f in me.polygons:                               # a face across a seam of the texture would smear it
-                a, *rest = (uvl.data[i] for i in f.loop_indices)
-                if any((q.uv - a.uv).length > 0.03 for q in rest):
-                    for q in rest:
-                        q.uv = a.uv
+                uvl.data[lp.index].uv = plain
             at = me.attributes.new("lid_line", "FLOAT", "POINT")
             for r in range(ROWS + 2):
                 for j in range(COLS + 1):
-                    at.data[r * (COLS + 1) + j].value = st(0.78, 0.93, r / ROWS)
+                    at.data[r * (COLS + 1) + j].value = st(0.86, 0.97, r / ROWS)
             me.polygons.foreach_set("use_smooth", [True] * len(fs))
             me.materials.append(mat)
             me.update()
             ob = bpy.data.objects.new(f"Eyelid.{'upper' if u > 0 else 'lower'}.{'near' if side > 0 else 'far'}", me)
             bpy.context.scene.collection.objects.link(ob)
+            ob.visible_shadow = False                           # its shadow would draw a black line on the eye
             for k in range(STEPS + 1):
                 kb = ob.shape_key_add(name=f"shut {k}/{STEPS}", from_mix=False)
                 kb.interpolation = "KEY_LINEAR"
@@ -1351,13 +1433,113 @@ def add_lids(cat, rig, lids):
             keys = me.shape_keys
             keys.use_relative = False
             f0, f1 = keys.key_blocks[0].frame, keys.key_blocks[-1].frame
-            for f in lid_frames():
-                keys.eval_time = f0 + (f1 - f0) * blink(f)
+            for f in range(TOTAL + 2):
+                keys.eval_time = f0 + (f1 - f0) * closed(f, u)
                 keys.keyframe_insert("eval_time", frame=f)
             ride(ob, rig, [(range(len(me.vertices)), mix)])
-    print(f"LIDS key times {f0}..{f1}, blink frames {BLINK[0]}..{BLINK[0] + sum(BLINK[1:])}")
+            if args.fur:
+                lid_fur(rig, c, [shape(k / STEPS) for k in range(STEPS + 1)], uvs, ROWS, COLS, mix, u, side,
+                        [outward(edge[u][j].normalized(), meet[j]) for j in range(COLS + 1)], uvl.name)
 
 
+def texture_light(uvs):
+    """How bright the painted coat is at these places."""
+    import numpy as np
+    img = bpy.data.images.load(TEX, check_existing=True)
+    wide, high = img.size
+    px = np.empty(wide * high * 4, np.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(high, wide, 4)[..., :3].mean(2)
+    return [float(px[int(q.y % 1 * high) % high, int(q.x % 1 * wide) % wide]) for q in uvs]
+
+
+def lid_fur_material():
+    """The coat's fur shader (see fur_material) for strands that are thin strips of mesh."""
+    m = bpy.data.materials.get("LidFur")
+    if m:
+        return m
+    m = bpy.data.materials.new("LidFur")
+    m.use_nodes = True
+    nt = m.node_tree
+    bs = nt.nodes["Principled BSDF"]
+    bs.inputs["Roughness"].default_value = 0.7
+    bs.inputs["Specular IOR Level"].default_value = 0.05
+    col, _ = coat_color(nt)
+    at = nt.nodes.new("ShaderNodeAttribute")
+    at.attribute_name = "tone"
+    hsv = nt.nodes.new("ShaderNodeHueSaturation")
+    nt.links.new(at.outputs["Fac"], hsv.inputs["Value"])
+    nt.links.new(col, hsv.inputs["Color"])
+    nt.links.new(hsv.outputs["Color"], bs.inputs["Base Color"])
+    return m
+
+
+def lid_fur(rig, c, grids, uvs, rows, cols, mix, u, side, away, uv_name):
+    """Short fur on one eyelid. Blender's particle hair cannot grow on a lid that is folded away when the hair is made, so
+    each strand is a thin strip of mesh. It is worked out anew on every step of the closing lid (grids)."""
+    import random
+    rnd = random.Random(5 * u + side)
+    W = cols + 1
+    light = texture_light(uvs)
+    usual = sorted(light)[int(len(light) * 0.85)]
+
+    def coat(r, j):                             # a tabby stripe right on the lid would look like a black eye: pick near by
+        near = [min(rows, max(0, r + rnd.randint(-5, 5))) * W + min(cols, max(0, j + rnd.randint(-6, 6))) for _ in range(7)]
+        return uvs[min(near, key=lambda i: abs(light[i] - usual))]
+    strands = []
+    for _ in range(LID_HAIRS[u]):
+        r, j = rnd.uniform(0.2, rows - 1.2), rnd.uniform(0.3, cols - 0.3)
+        strands.append((r, j, rnd.uniform(0.75, 1.25), rnd.gauss(0, 0.22), rnd.uniform(0.82, 1.14)))
+    hue = [coat(round(r), round(j)) for r, j, *_ in strands]
+    steps = []
+    for k, grid in enumerate(grids):
+        vs = []
+        for r, j, long, stray, _ in strands:
+            r0, j0 = int(r), int(j)
+            a, b = r - r0, j - j0
+            p = (grid[r0 * W + j0].lerp(grid[r0 * W + j0 + 1], b)).lerp(grid[(r0 + 1) * W + j0].lerp(grid[(r0 + 1) * W + j0 + 1], b), a)
+            n = (p - c).normalized()
+            t = away[j0].lerp(away[j0 + 1], b) + Vector((0.55, 0, 0))              # away from the lid's edge, and back
+            t = (t - n * t.dot(n)).normalized()
+            t = Quaternion(n, stray) @ t
+            across = t.cross(n)
+            L, half = 0.14 * SM * long, 0.0042 * SM
+            for s, w in ((0.0, 1.0), (0.45, 0.8)):
+                q = p + t * (L * s) + n * (L * 0.42 * (s - 0.45 * s * s))
+                vs += [q - across * (half * w), q + across * (half * w)]
+            vs.append(p + t * L + n * (L * 0.23))
+        steps.append(vs)
+    fs, tone = [], []
+    for i, (*_, bright) in enumerate(strands):
+        q = 5 * i
+        fs += [(q, q + 1, q + 3, q + 2), (q + 2, q + 3, q + 4)]
+        tone += [0.85 * bright] * 2 + [1.15 * bright] * 2 + [1.4 * bright]
+    me = bpy.data.meshes.new("LidFur")
+    me.from_pydata(steps[-1], [], fs)
+    uvl = me.uv_layers.new(name=uv_name)
+    for lp in me.loops:
+        uvl.data[lp.index].uv = hue[lp.vertex_index // 5]
+    me.attributes.new("tone", "FLOAT", "POINT").data.foreach_set("value", tone)
+    me.materials.append(lid_fur_material())
+    me.update()
+    ob = bpy.data.objects.new(f"LidFur.{'upper' if u > 0 else 'lower'}.{'near' if side > 0 else 'far'}", me)
+    bpy.context.scene.collection.objects.link(ob)
+    ob.visible_shadow = False
+    for k, vs in enumerate(steps):
+        kb = ob.shape_key_add(name=f"shut {k}", from_mix=False)
+        kb.interpolation = "KEY_LINEAR"
+        kb.points.foreach_set("co", [x for v in vs for x in v])
+    keys = me.shape_keys
+    keys.use_relative = False
+    f0, f1 = keys.key_blocks[0].frame, keys.key_blocks[-1].frame
+    for f in range(TOTAL + 2):
+        keys.eval_time = f0 + (f1 - f0) * closed(f, u)
+        keys.keyframe_insert("eval_time", frame=f)
+    ride(ob, rig, [(range(len(me.vertices)), mix)])
+
+
+LID_ARCH = 0.45                                 # how much the middle of a closing lid lags behind its corners
+LID_HAIRS = {1: 1500, -1: 700}                   # strands on an upper and a lower eyelid
 LID_SKIN = (9.0, 20.0)      # the strip of skin beyond the edge (degrees: from, width) that lends the lids its coat
 
 # (x, z) root on the muzzle or brow seen from the front, length mm, direction (back, up, out)
@@ -1543,6 +1725,15 @@ def drive_rig(rig, frames):
         for n, e in empties.items():
             e.location = J[n]
             e.keyframe_insert("location", frame=f)
+    for f, _ in frames:                                       # the points say where the back is, not how it rolls
+        t = f - CLIP_AT if CLIP and f >= CLIP_AT else None
+        trunk = gait.body(2 * math.pi * (max(0, f - 1) % WALK) / STRIDE_FRAMES, 1.0 if t is None else CLIP.STOP.pace(t))
+        a, b = trunk["roll_back"], trunk["roll_front"]
+        for name, roll in dict(hips=a, loin=0.6 * a + 0.4 * b, chest=b, spine_front=b).items():
+            pb = rig.pose.bones[name]
+            pb.rotation_mode = "XYZ"
+            pb.rotation_euler = (0, roll * (f > 0), 0)
+            pb.keyframe_insert("rotation_euler", frame=f)
     coll.hide_render = True
     turns = {f: tail_turns(f) for f, _ in frames} if args.sit else {}
     for name, a, b in BONES:
@@ -1551,9 +1742,12 @@ def drive_rig(rig, frames):
         if args.sit and name.startswith("tail_"):
             pb.rotation_mode = "QUATERNION"
             m = pb.bone.matrix_local.to_3x3()
-            for f in turns:
+            for f, J in frames:
                 pb.rotation_quaternion = (m.inverted() @ turns[f][int(name[5:])].to_matrix() @ m).to_quaternion()
+                # as long as STRETCH_TO makes it. Only in frame 0 is that not 1, and there the hair grows: it has to be the walk's
+                pb.scale = (1, (J[b] - J[a]).length / pb.bone.length, 1)
                 pb.keyframe_insert("rotation_quaternion", frame=f)
+                pb.keyframe_insert("scale", frame=f)
             continue
         c2 = pb.constraints.new("STRETCH_TO"); c2.target = empties[b]; c2.volume = "NO_VOLUME"
         # sagittal limbs keep their side axis; neck, head and tail may also swing sideways
@@ -1576,16 +1770,31 @@ def drive_rig(rig, frames):
                 empties[a].keyframe_insert("scale", frame=f)
 
 
+CAM_DIST, CAM_UP = 2.0, 0.16    # the side view's camera: this far from the cat, and this much above its middle (metres)
+
+
 def orbit(t):
-    """Cinematic camera at loop time t (0..1): yaw, elevation (radians), distance, look-at offset (x, z).
-    One full turn that lingers on the front three-quarter (low, close) and the rear (higher, wider).
-    Every term has period 1, so the last frame leads into the first."""
+    """Cinematic camera at loop time t (0..1): yaw, elevation (radians), distance, look-at offset (x, z). It is low and
+    close in front of the cat, higher and wider behind it. Every term has period 1, so the last frame leads into the first."""
     w = 2 * math.pi
-    t0 = 0.105                                                 # the front three-quarter moment
-    front = math.cos(w * (t - t0))                             # 1 at the front, -1 at the rear
-    yaw = 12 + 360 * t + 22 * math.sin(2 * w * (t - t0) + math.pi)
-    elev = 13 - 11 * front
-    return math.radians(yaw), math.radians(elev), 2.02 - 0.08 * front, (-0.03 * front, 0.005 - 0.009 * front)
+    if args.orbit == "circle":                                 # one full turn that lingers in front and behind
+        t0 = 0.105                                             # the front three-quarter moment
+        front = math.cos(w * (t - t0))                         # 1 at the front, -1 at the rear
+        yaw = 12 + 360 * t + 22 * math.sin(2 * w * (t - t0) + math.pi)
+    else:                                                      # out and back again, slowing down at both ends
+        a, b = dict(swing=(args.cam, 124), back=(-45, 180))[args.orbit]
+        yaw = (a + b) / 2 - (b - a) / 2 * math.cos(w * t)
+        front = math.cos(math.radians(yaw - 68))
+    view = math.radians(yaw), math.radians(13 - 11 * front), 2.02 - 0.08 * front, -0.03 * front, 0.005 - 0.009 * front
+    if args.orbit == "swing":                                  # from the side view and back to it, so the walk can join it
+        side = math.radians(args.cam), math.atan2(CAM_UP, CAM_DIST), math.hypot(CAM_UP, CAM_DIST), 0.0, 0.0
+        view = [s + (v - s) * away(t) for s, v in zip(side, view)]
+    return *view[:3], view[3:]
+
+
+def away(t):
+    """How far the swinging camera has left the side view at loop time t: 0 there, 1 well before it is in front of the cat."""
+    return smooth(0.0, 0.4, (1 - math.cos(2 * math.pi * t)) / 2)
 
 
 def animate_camera(cam, center):
@@ -1621,6 +1830,22 @@ def use_gpu():
     return False
 
 
+def glint(sc, cam):
+    """A light that only the corneas see: the bright spot that makes eyes look alive. It hangs above the camera and moves
+    with it."""
+    ld = bpy.data.lights.new("Glint", "AREA")
+    ld.shape, ld.size, ld.energy, ld.use_shadow = "DISK", 0.28, 18, False
+    lo = bpy.data.objects.new("Glint", ld)
+    sc.collection.objects.link(lo)
+    lo.parent, lo.location = cam, (-0.5, 0.27, 0)
+    lo.rotation_euler = Vector((0.5, -0.27, -2.0)).to_track_quat("-Z", "Y").to_euler()
+    only = bpy.data.collections.new("Corneas")
+    for ob in bpy.data.objects:
+        if ob.name.startswith("EyeCornea"):
+            only.objects.link(ob)
+    lo.light_linking.receiver_collection = only
+
+
 def setup_scene(cat):
     sc = bpy.context.scene
     sc.render.resolution_x, sc.render.resolution_y = args.res
@@ -1636,6 +1861,7 @@ def setup_scene(cat):
     sc.cycles.adaptive_threshold = 0.03
     sc.cycles.use_denoising = True
     sc.cycles.denoiser = "OPENIMAGEDENOISE"
+    sc.cycles.denoising_prefilter = "FAST" if args.clean == "fast" or args.preview else "ACCURATE"
     sc.cycles.max_bounces = 4
     sc.render.use_persistent_data = True
     sc.view_settings.view_transform = "AgX"
@@ -1653,8 +1879,7 @@ def setup_scene(cat):
     cam_d = bpy.data.cameras.new("Cam"); cam_d.lens = 85
     cam = bpy.data.objects.new("Cam", cam_d); sc.collection.objects.link(cam); sc.camera = cam
     yaw = math.radians(args.cam)
-    dist = 2.0
-    cam.location = center + Vector((-math.sin(yaw) * dist, -math.cos(yaw) * dist, 0.16))
+    cam.location = center + Vector((-math.sin(yaw) * CAM_DIST, -math.cos(yaw) * CAM_DIST, CAM_UP))
     cam.rotation_euler = (center - cam.location).to_track_quat("-Z", "Y").to_euler()
     if args.cinematic:
         animate_camera(cam, center)
@@ -1663,12 +1888,18 @@ def setup_scene(cat):
         ld = bpy.data.lights.new(name, "AREA"); ld.energy = energy; ld.size = size; ld.color = color
         ld.use_shadow = shadow                       # only the key casts a shadow on the ground
         lo = bpy.data.objects.new(name, ld); sc.collection.objects.link(lo); lo.location = loc
+        lo.visible_glossy = False                    # the eyes mirror the glint alone: these made white flecks in a corner
         lo.rotation_euler = (center - lo.location).to_track_quat("-Z", "Y").to_euler()
+        return ld
     area("Key", center + Vector((-0.6, -0.8, 0.9)), 30, 0.8, (1.0, 0.95, 0.88))
     area("Fill", center + Vector((0.9, -0.9, 0.6)), 14, 1.4, (0.85, 0.9, 1.0), shadow=False)
     area("Rim", center + Vector((0.4, 0.9, 0.6)), 14, 0.8, shadow=False)
     if args.cinematic:                               # the far side is seen too, so light it
-        area("FarFill", center + Vector((-0.7, 0.9, 0.5)), 12, 1.2, (1.0, 0.96, 0.9), shadow=False)
+        far = area("FarFill", center + Vector((-0.7, 0.9, 0.5)), 12, 1.2, (1.0, 0.96, 0.9), shadow=False)
+        for f in range(1, TOTAL + 2) if args.orbit == "swing" else ():         # the side view does without it
+            far.energy = 12 * away((f - 1) / TOTAL)
+            far.keyframe_insert("energy", frame=f)
+    glint(sc, cam)
     bpy.ops.mesh.primitive_plane_add(size=3, location=(0, 0, 0))
     gp = bpy.context.active_object
     gp.name = "ShadowCatcher"
@@ -1705,17 +1936,19 @@ def check_frames():
              "Render the rest first: --render --resume")
 
 
+def run_ffmpeg(ff, *options):
+    r = subprocess.run([ff, "-y", "-loglevel", "error", *options], stderr=subprocess.PIPE)
+    said = r.stderr.decode("utf-8", "replace").strip()
+    if said:
+        print(said)
+    if r.returncode:
+        stop(f"ffmpeg could not make the videos: {said.splitlines()[-1] if said else 'it gave no reason'}. "
+             "The frames are kept" + ("." if QUICK else "; --encode-only tries again."))
+
+
 def encode(out, ff):
     """Loop frames -> WebM with alpha (OBS) and an MP4 on chroma green."""
-    def ffmpeg(*options):
-        r = subprocess.run([ff, "-y", "-loglevel", "error", *options], stderr=subprocess.PIPE)
-        said = r.stderr.decode("utf-8", "replace").strip()
-        if said:
-            print(said)
-        if r.returncode:
-            stop(f"ffmpeg could not make the videos: {said.splitlines()[-1] if said else 'it gave no reason'}. "
-                 "The frames are kept; --encode-only tries again.")
-
+    ffmpeg = functools.partial(run_ffmpeg, ff)
     W, H = png_size(frame(1))                                 # not --res: these may be older frames of another size
     src = ["-framerate", str(FPS), "-i", os.path.join(out, SHOT, "frame_%04d.png")]
     webm = os.path.join(out, VIDEO + "_alpha.webm")
@@ -1733,6 +1966,9 @@ def encode(out, ff):
         except PermissionError:                               # open in a player that will not let go: write into it
             shutil.copyfile(new, old)
             os.remove(new)
+    if STATUS["stride"]:
+        with open(os.path.join(out, VIDEO + ".js"), "w") as fh:
+            fh.write(f"strides.{VIDEO.split('_')[2]} = {json.dumps(STATUS['stride'])};\n")
     print(f"ENCODE {webm}")
     print(f"ENCODE {mp4}")
 
@@ -1771,6 +2007,42 @@ def build():
     return cat
 
 
+def quick_note():
+    """--preview, --pictures: start with an empty folder, and tell the progress window (render_ui.pyw) what is coming."""
+    for old in glob.glob(os.path.join(args.out, SHOT, "frame_*.png")):
+        os.remove(old)
+    video = os.path.join(args.out, VIDEO + (".mp4" if args.preview else ".png"))
+    os.makedirs(os.path.join(args.out, "previews"), exist_ok=True)
+    with open(os.path.join(args.out, "previews", SHOT + ".json"), "w") as fh:
+        json.dump(dict(NOTE, video=video, frames=os.path.join(args.out, SHOT, "frame_*.png")), fh)
+    return video
+
+
+def quick_look(sc, ff, video):
+    """--preview, --pictures: render the chosen frames, numbered from 1, and put them on plain grey."""
+    if args.preview:
+        sc.render.resolution_percentage, sc.cycles.samples = 50, min(args.samples, 8)
+    same, number = twins(), {}
+    for n, f in enumerate(QUICK_FRAMES, 1):
+        number[f] = n
+        if same.get(f) in number:
+            shutil.copyfile(frame(number[same[f]]), frame(n))
+            continue
+        sc.frame_set(f)
+        sc.render.filepath = frame(n)
+        bpy.ops.render.render(write_still=True)
+    W, H = png_size(frame(1))
+    if args.preview:
+        run_ffmpeg(ff, "-f", "lavfi", "-i", f"color=c=0x7a8692:s={W}x{H}:r={FPS / 2}", "-framerate", str(FPS / 2), "-i",
+                   os.path.join(args.out, SHOT, "frame_%04d.png"), "-filter_complex", f"[1]format=rgba,{EDGE_FADE}[k];"
+                   "[0][k]overlay=shortest=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", video)
+    else:
+        run_ffmpeg(ff, "-f", "lavfi", "-i", f"color=c=0x7a8692:s={2 * W}x{2 * H}", *(o for n in range(1, 5) for o in ("-i", frame(n))),
+                   "-filter_complex", "[1][2][3][4]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0[k];[0][k]overlay",
+                   "-frames:v", "1", video)
+    print(f"PREVIEW {video}")
+
+
 def report(stage, **more):
     """Say where the render is, for the progress window (render_ui.pyw): one small file per video."""
     if not args.render and not args.encode_only:
@@ -1786,7 +2058,30 @@ def report(stage, **more):
         pass                                                  # being read at that moment: the next frame updates it
 
 
-STATUS = {"done": 0, "todo": 0}
+def made_with(shot, what="look"):
+    """The look of the frames in this video's folder (LOOK of the run that made them), or None if nobody noted it."""
+    try:
+        with open(os.path.join(args.out, f"progress_{shot}.json")) as fh:
+            return json.load(fh).get(what)
+    except (OSError, ValueError):
+        return None
+
+
+STATUS = {"done": 0, "todo": 0, "look": made_with(SHOT), "stride": made_with(SHOT, "stride")}
+
+
+def stride_on_screen():
+    """For play.html: how far the paws nearest the camera slide back per frame while they stand, as a share of the picture's
+    width (between the front and the back one, which is a little further away), and when the cat stops and starts. In the
+    cinematic it is the picture that stops: while the camera swings away, it begins to go along with the cat."""
+    from bpy_extras.object_utils import world_to_camera_view
+    sc, rates = bpy.context.scene, []
+    for k in ("fore", "hind"):
+        a, b = (world_to_camera_view(sc, sc.camera, W3(SOLE[k][0][0] - ahead, 0.0, gait.TRACK)).x for ahead in (gait.LAND[k], gait.LEAVE[k]))
+        rates.append((b - a) / (gait.DUTY * gait.STRIDE))
+    halt = dict(stop=CLIP.STOP.stop, start=CLIP.STOP.start) if CLIP else \
+        dict(stop=(0, STRIDE_FRAMES), start=(TOTAL - STRIDE_FRAMES, TOTAL)) if args.cinematic else {}
+    return dict(step=round(sum(rates) / 2, 5), **halt)
 
 
 def png_size(path):
@@ -1802,7 +2097,7 @@ def whole(path):
 
 
 def main():
-    ff = find_ffmpeg() if args.encode_only or args.render and not args.no_encode else None      # not after 25 minutes
+    ff = find_ffmpeg() if args.encode_only or QUICK or args.render and not args.no_encode else None      # not after 25 minutes
     if args.encode_only:
         check_frames()
         report("encoding", resume=True)
@@ -1812,6 +2107,8 @@ def main():
     if not MESH or not TEX:
         stop(f"The cat model is missing: no {'mesh' if not MESH else 'Cat_diffuse texture'} in {MODEL}. "
              "It cannot be shipped with this project; model/README.md says where to get it.")
+    if QUICK:
+        video = quick_note()
     report("building", resume=args.resume)
     build()
     if args.save:
@@ -1825,6 +2122,8 @@ def main():
             sc.frame_set(f)
             sc.render.filepath = os.path.join(args.out, "still_%03d.png" % f)
             bpy.ops.render.render(write_still=True)
+    if QUICK:
+        quick_look(sc, ff, video)
     if args.render:
         render_loop(sc)
         check_frames()
@@ -1858,43 +2157,59 @@ def twins():
     seen, same = {}, {}
     for f in range(1, LAST + 1):
         J = joints_at(f)
-        look = (tuple(round(v, 6) for j in sorted(J) for v in J[j]), blink(f), tuple(flicks(f)))
+        look = (tuple(round(v, 6) for j in sorted(J) for v in J[j]), eye_state(f), tuple(flicks(f)))
         if seen.setdefault(look, f) != f:
             same[f] = seen[look]
     return same
 
 
 def borrow(sc):
-    """--pause and --sit begin with a plain walk loop. Take its frames from the side view, if that was rendered with the same
-    settings: then its first frame looks the same as ours."""
+    """The side view, --pause and --sit all begin with the same walk loop. Take its frames from those of the three that were
+    rendered with the same settings and the same fur: then their first frame looks the same as ours."""
     import numpy as np
-    side_view = lambda f: os.path.join(args.out, "loop", "frame_%04d.png" % f)
+    own = SHOT.split("_")[0]
+    others = [shot for shot in TWITCHES if shot != own and made_with(shot) == LOOK]
+    theirs = lambda shot, f: os.path.join(args.out, shot, "frame_%04d.png" % f)
+    ready = lambda shot, f: os.path.exists(theirs(shot, f)) and whole(theirs(shot, f))
+    others = [shot for shot in others if ready(shot, 1)]
+    if not others:
+        return
     if not os.path.exists(frame(1)):
         sc.frame_set(1)
         sc.render.filepath = frame(1)
         bpy.ops.render.render(write_still=True)
-    if not os.path.exists(side_view(1)) or not whole(side_view(1)):
-        return
-    px = []
-    for path in (frame(1), side_view(1)):
+
+    def pixels(path):
         im = bpy.data.images.load(path)
-        px.append(np.empty(len(im.pixels), np.float32))
-        im.pixels.foreach_get(px[-1])
+        px = np.empty(len(im.pixels), np.float32)
+        im.pixels.foreach_get(px)
         bpy.data.images.remove(im)
-    if (np.abs(px[0] - px[1]) > 0.04).mean() < 0.0005:
+        return px
+    first = pixels(frame(1))
+    for shot in others:
+        if (np.abs(first - pixels(theirs(shot, 1))) > 0.04).mean() >= 0.0005:
+            continue
+        took = 0
         for f in range(2, min(WALK, LAST) + 1):
-            if not flicks(f, TWITCHES["loop"]) and not os.path.exists(frame(f)) and os.path.exists(side_view(f)) and whole(side_view(f)):
-                shutil.copyfile(side_view(f), frame(f))
+            if not (os.path.exists(frame(f)) or flicks(f) or flicks(f, TWITCHES[shot])) and ready(shot, f):
+                shutil.copyfile(theirs(shot, f), frame(f))
+                took += 1
+        print(f"RENDER {took} frames of the walk taken from the {shot} folder")
 
 
 def render_loop(sc):
     """Render every frame that is not there yet, and copy the ones that repeat."""
+    keep = args.resume and STATUS["look"] == LOOK
+    if args.resume and not keep:
+        print("RENDER the frames already there were made with other settings, so this starts again")
     for old in glob.glob(os.path.join(args.out, SHOT, "frame_*.png")):
         n = int(old[-8:-4])
-        if not args.resume or n > LAST or not whole(old):
+        if not keep or n > LAST or not whole(old):
             os.remove(old)
+    sc.frame_set(1)                                           # there every camera that can join the walk is the side view's
+    STATUS.update(look=LOOK, stride=None if args.cinematic and args.orbit != "swing" else stride_on_screen())
 
-    if CLIP:
+    if not args.cinematic:                                    # its camera moves
         borrow(sc)
     same = twins()
     for f, first in same.items():
