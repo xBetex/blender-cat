@@ -1,6 +1,6 @@
 # Blender Cat
 
-![A furry brown tabby walking while the camera circles it](docs/cat.gif)
+![A furry gray tabby walking while the camera swings round to its front and returns](docs/cat.gif)
 
 A furry tabby that walks in a seamless loop, built and rendered by a Python script in Blender. Made as a stream
 overlay for OBS.
