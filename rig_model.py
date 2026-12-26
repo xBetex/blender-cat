@@ -5,6 +5,7 @@ cat44 is an earlier 2D cat of this project, drawn in the browser; catrig.py is i
     blender -b --python rig_model.py -- --render                 side view, 208 frames and its two videos
     blender -b --python rig_model.py -- --cinematic --render     orbiting camera, 312 frames and its two videos
     blender -b --python rig_model.py -- --pause --render         side view with a stop and a look at the viewer, 416 frames
+    blender -b --python rig_model.py -- --sit --render           side view with a sit-down, 520 frames
     blender -b --python rig_model.py -- --stills 1,14,27,40      single pictures
 or use the window: render_ui.pyw (Windows)
 
@@ -32,12 +33,13 @@ import time
 import traceback
 
 import bpy
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import catrig  # noqa: E402
 import pause  # noqa: E402
+import sit  # noqa: E402
 import tail  # noqa: E402
 
 MODEL = os.path.join(HERE, "model")
@@ -88,6 +90,8 @@ ap.add_argument("--cinematic", action="store_true",
                 help="orbit camera around the cat (3 walk loops, 10.4 s) instead of the fixed side view")
 ap.add_argument("--pause", action="store_true",
                 help="side view for play.html?walk=1: one plain walk loop, then three in which the cat stops and looks")
+ap.add_argument("--sit", action="store_true",
+                help="side view for play.html?walk=1: one plain walk loop, then four in which the cat sits down and looks")
 ap.add_argument("--fur", type=int, default=1, help="0 = no particle fur (the painted texture only)")
 ap.add_argument("--hairs", type=count, default=22000, help="parent hairs; each gets 20 children")
 ap.add_argument("--green", type=colour, default="00ff00", help="chroma-key colour of the MP4, hex RRGGBB "
@@ -95,7 +99,7 @@ ap.add_argument("--green", type=colour, default="00ff00", help="chroma-key colou
 ap.add_argument("--no-encode", action="store_true", help="--render: leave the PNG frames, make no videos")
 ap.add_argument("--encode-only", action="store_true", help="only make the videos from frames already rendered")
 ap.add_argument("--frames", type=count, default=0, help="quick test: render only the first N frames, into "
-                "loop_test, pause_test or cinematic_test, so the finished frames and videos stay untouched")
+                "loop_test, pause_test, sit_test or cinematic_test, so the finished frames and videos stay untouched")
 ap.add_argument("--resume", action="store_true", help="--render: keep the frames already there, render the missing")
 ap.add_argument("--ffmpeg", default="", help="path to ffmpeg (default: PATH, then C:\\ffmpeg\\bin)")
 args = ap.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
@@ -122,22 +126,21 @@ STRIDE_FRAMES = 52          # 2*pi / 0.06 per 1/60 s = 104.7 frames at 60 fps ->
 CYCLES = 2
 FUR_LEN = 0.0165            # longest body fur, metres
 WALK = STRIDE_FRAMES * CYCLES                                    # one walk loop
-if args.cinematic and args.pause:
-    stop("--cinematic and --pause are two different videos: choose one")
-SHOT = "cinematic" if args.cinematic else "pause" if args.pause else "loop"         # frame folder
-TOTAL = WALK * dict(loop=2, cinematic=3, pause=4)[SHOT]          # whole walk loops, so every video loops
-PAUSE_AT = WALK + 1                                              # --pause: the frame where pause.py takes over
+if args.cinematic + args.pause + args.sit > 1:
+    stop("--cinematic, --pause and --sit are different videos: choose one")
+SHOT = "cinematic" if args.cinematic else "pause" if args.pause else "sit" if args.sit else "loop"         # frame folder
+TOTAL = WALK * dict(loop=2, cinematic=3, pause=4, sit=5)[SHOT]   # whole walk loops, so every video loops
+CLIP = dict(pause=pause, sit=sit).get(SHOT)                      # the clip in which the cat stops, if there is one,
+CLIP_AT = WALK + 1                                               # and the frame where it takes over from the walk
 # One slow blink per video: first frame, then frames to close, rest and reopen. The cinematic's ends as the cat meets
 # the camera; the side view's falls in its second walk loop, so the first can be reused around it (see main).
-BLINK = dict(loop=(WALK + 20, 22, 12, 34), cinematic=(44, 22, 12, 34),
-             pause=(PAUSE_AT + pause.BLINK[0], *pause.BLINK[1:]))[SHOT]
+BLINK = (CLIP_AT + CLIP.BLINK[0], *CLIP.BLINK[1:]) if CLIP else (WALK + 20, 22, 12, 34) if SHOT == "loop" else (44, 22, 12, 34)
 # Ear flicks: (first frame, ear: 1 near the camera, -1 far). In the side view it falls in the first walk loop, at a
 # moment whose twin in the second loop is inside the blink, so no extra frame has to be rendered for it.
-TWITCHES = dict(loop=[(48, 1)], cinematic=[(18, 1), (206, -1)],
-                pause=[(PAUSE_AT + t, side) for t, side in pause.TWITCH])
-TWITCH = TWITCHES[SHOT]
+TWITCHES = dict(loop=[(48, 1)], cinematic=[(18, 1), (206, -1)])
+TWITCH = [(CLIP_AT + t, side) for t, side in CLIP.TWITCH] if CLIP else TWITCHES[SHOT]
 FLICK = (0, .3, .85, 1, .72, .38, .22, .42, .52, .4, .25, .13, .05, 0)          # one flick and a smaller echo, per frame
-VIDEO = dict(loop="cat_model_walk", cinematic="cat_model_cinematic", pause="cat_model_pause")[SHOT]
+VIDEO = "cat_model_" + ("walk" if SHOT == "loop" else SHOT)
 LAST = min(TOTAL, args.frames or TOTAL)
 if args.frames:
     SHOT, VIDEO = SHOT + "_test", VIDEO + "_test"
@@ -156,9 +159,9 @@ NECK = 0.36                 # the neck is carried this much lower and further fo
 HEAD = 1.0                  # size of the head
 
 
-def table(rows, at):
+def table(rows, at, soft=0.4):
     """A value between the rows of a table (place, value), its corners rounded."""
-    return sum(between(rows, at + d) for d in (-0.4, -0.2, 0.0, 0.2, 0.4)) / 5
+    return sum(between(rows, at + d * soft) for d in (-1, -0.5, 0, 0.5, 1)) / 5
 
 
 def between(rows, at):
@@ -211,6 +214,7 @@ EAR = dict(base=(-3.3, 7.72, 0.72), tip=(-3.28, 8.5, 1.1))
 PIVOT = (0.2, 4.9)
 FORE, HIND = ({k: reshape(*p) for k, p in leg.items()} for leg in (FORE, HIND))
 SPINE = {k: reshape(*p)[:2] for k, p in SPINE.items()}
+SPINE["waist"] = tuple((a + b) / 2 for a, b in zip(SPINE["hips"], SPINE["chest"]))      # so the back can round
 SOLE = {k: tuple(reshape(*p)[:2] for p in line) for k, line in SOLE.items()}
 TAIL = [reshape(*p)[:2] for p in TAIL]
 PIVOT = reshape(*PIVOT)[:2]
@@ -258,15 +262,15 @@ def P(d):
 
 
 def ik2(root, target, l1, l2, pole):
-    """Two-bone IK in 2D; the joint bends toward `pole` (a direction)."""
+    """Two-bone IK in 2D; the joint bends toward `pole` (a direction), or to one side of the leg (1 or -1)."""
     d = sub(target, root)
     dist = min(max(length(d), abs(l1 - l2) + 1e-4), (l1 + l2) * 0.999)
     base = math.atan2(d[1], d[0])
     a = math.acos(max(-1, min(1, (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist))))
     best = None
-    for s in (1, -1):
+    for s in (1, -1) if isinstance(pole, tuple) else (pole,):
         j = add(root, (math.cos(base + s * a), math.sin(base + s * a)), l1)
-        score = (j[0] - root[0]) * pole[0] + (j[1] - root[1]) * pole[1]
+        score = (j[0] - root[0]) * pole[0] + (j[1] - root[1]) * pole[1] if isinstance(pole, tuple) else 0
         if best is None or score > best[0]:
             best = (score, j)
     end = add(root, unit(d), dist)
@@ -306,13 +310,17 @@ def rest_joints():
     return J
 
 
+TURNS = {}                  # the turn of each tail bone in the pose worked out last, while the cat sits
+
+
 def pose_joints(phase, t=None, straight=False):
-    """Every joint at a gait phase. t: frames into the pause (pause.py), or None while the cat simply walks.
+    """Every joint at a gait phase. t: frames into the stop (pause.py or sit.py), or None while the cat simply walks.
     straight: with the tail as it was sculpted, straight back."""
-    pace, paws, swapped, glance = 1.0, None, None, 0.0
+    pace, paws, swapped, glance, now = 1.0, None, None, 0.0, None
     if t is not None:
-        pace, paws, glance = pause.pace(t), pause.paws(t), pause.glance(t)
+        pace, paws, glance = CLIP.STOP.pace(t), CLIP.STOP.paws(t), CLIP.glance(t)
         swapped = dict(paws, FR=paws["FL"], FL=paws["FR"])
+        now = sit.state(t) if args.sit else None
     c = catrig.pose(phase, CFG, pace=pace, paws=paws)
     half = catrig.pose(phase + math.pi, CFG, pace=pace, paws=swapped)
     J = {}
@@ -326,12 +334,28 @@ def pose_joints(phase, t=None, straight=False):
     def body(p2):
         return add(add(piv, rot(sub(p2, piv), da)), shift)
 
-    for j in ("pelvis", "hips", "chest", "neck"):
-        J[j] = body(uv(SPINE[j]))
+    front, rear, d = body, body, now["down"] if now else 0.0
+    if now:
+        tip = {k: math.radians(v) * d for k, v in sit.PITCH.items()}
+        sh0 = body(uv(FORE["shoulder"]))
+        sh1 = add(add(sh0, sit.SHOULDER, d), sit.FORTH, now["lean"])
+
+        def front(p2):                                        # the rib cage turns about the shoulders
+            return add(sh1, rot(sub(body(p2), sh0), tip["chest"]))
+        back = {j: front(uv(SPINE[j])) for j in ("chest", "neck")}
+        for a, b, k in (("chest", "waist", "loin"), ("waist", "hips", "waist"), ("hips", "pelvis", "hips")):
+            back[b] = add(back[a], rot(sub(body(uv(SPINE[b])), body(uv(SPINE[a]))), tip[k]), 1 - (1 - sit.SQUASH) * d)
+        pe0 = body(uv(SPINE["pelvis"]))
+
+        def rear(p2):                                         # and the pelvis follows the end of the back
+            return add(back["pelvis"], rot(sub(body(p2), pe0), tip["hips"]))
+    for j in ("pelvis", "hips", "waist", "chest", "neck"):
+        J[j] = back[j] if now else body(uv(SPINE[j]))
     # head and neck: steadied against the pitch, a slight nod
     nod = pace * 0.025 * math.sin(phase * 2 + 1.0)
     hv = ((c["head"]["y"] - HEAD0[1]) * K * 0.5)
-    neck_v = rot(sub(uv(SPINE["headj"]), uv(SPINE["neck"])), da * 0.25 - NECK)
+    neck_up = math.radians(sit.NECK_UP) * now["head"] if now else 0.0
+    neck_v = rot(sub(uv(SPINE["headj"]), uv(SPINE["neck"])), da * 0.25 - NECK + neck_up)
     # looking around: a slow, uneven side-to-side turn with a soft bounce on each step.
     # Every frequency is a multiple of 0.5 per stride, so it repeats exactly over the 2-stride loop.
     look = 0.75 * math.sin(phase * 0.5 + 0.3) + 0.35 * math.sin(phase * 1.5 + 1.1)
@@ -374,22 +398,61 @@ def pose_joints(phase, t=None, straight=False):
             cat_end = P(leg["hock"])
         r_root, r_mid, r_end = uv(L[root]), uv(L[mid_j]), uv(L[end_j])
         E = add(A, unit(sub(cat_end, P(leg["ankle"]))), length(sub(r_end, r_ank)))
-        R = body(r_root)
+        R = (front if kind == "fore" else rear)(r_root)
+        out_x = 0.0
+        if now and kind == "hind":                            # the feet step forward and lie down flat, the knees fold
+            paw = leg["paw"]
+            s = math.sin(math.pi * paw["s"]) * paw["size"] if paw["inAir"] else 0.0
+            roll = -0.6 * s
+            A2 = add(r_ank, ((paw["x"] - ax) * K, (paw["y"] - catrig.GROUND_Y) * K))
+            low = max(add(A2, rot(sub(uv(q), r_ank), roll))[1] for q in SOLE[kind])
+            A2 = add(A2, (0, -0.5 * (low + math.hypot(low, 0.02))))
+            stand, lie = math.atan2(-18 - 11 * s, 5 - 6 * s), math.radians(sit.FOOT)
+            e0 = math.atan2(E[1] - A[1], E[0] - A[0])
+            ang = e0 + (stand - e0) * now["far"]
+            ang += (lie - ang) * now["heels"][side]
+            A = add(A, sub(A2, A), now["far"])
+            E = add(A, (math.cos(ang), math.sin(ang)), length(sub(r_end, r_ank)))
+            T = add(A, rot(sub(r_toe, r_ank), leg["pawAngle"] + (roll - leg["pawAngle"]) * now["far"]))
+            pole = 1                                          # the knee stays in front of the leg however far it folds
+            out_x = sit.KNEE_OUT * d
         Mj, E2 = ik2(R, E, length(sub(r_mid, r_root)), length(sub(r_end, r_mid)), pole)
+        if now and kind == "hind":                            # hip on the heel: no triangle left, so the thigh is guided
+            near = 1 - smooth(0.7, 1.9, length(sub(E, R)))
+            a = math.atan2(-(Mj[1] - R[1]), -(Mj[0] - R[0]))
+            a += (math.radians(sit.THIGH) - a) * near
+            Mj, E2 = add(R, (-math.cos(a), -math.sin(a)), length(sub(r_mid, r_root))), E
         pts = {root: R, mid_j: Mj, end_j: E2, "ankle": A, "toe": T}
         if top:
-            pts[top] = body(uv(L[top]))
+            pts[top] = front(uv(L[top]))
         for j, p2 in pts.items():
-            J[f"{name}_{j}"] = (p2, L[j][2] * side)
+            J[f"{name}_{j}"] = (p2, (L[j][2] + out_x * dict(knee=1.0, hip=0.35).get(j, 0.0)) * side)
     # tail: the curve of tail.py, along the mesh tail's lengths
     mt = [uv(p) for p in TAIL]
     seg = [length(sub(mt[i + 1], mt[i])) for i in range(len(mt) - 1)]
-    at, x, done = body(mt[0]), 0.0, 0.0
+    at, x, done = rear(mt[0]), 0.0, 0.0
     J["tail0"] = (at, x)
     for i, L in enumerate(seg):
-        up, side = (math.radians(a) for a in tail.angles((done + L / 2) / sum(seg), phase / (2 * math.pi) * STRIDE_FRAMES, t))
+        s = (done + L / 2) / sum(seg)
+        up, side = (math.radians(a) for a in tail.angles(s, phase / (2 * math.pi) * STRIDE_FRAMES, None if now else t, pace))
+        if now:                                               # down to the floor and around the near side, without twisting
+            drop, wrap, tap = sit.tail(s, t)
+            rest = W3(*TAIL[i + 1]) - W3(*TAIL[i])
+            stand = Vector((math.cos(up - da) * math.cos(side), -math.sin(side), math.sin(up - da) * math.cos(side)))
+            q0 = rest.rotation_difference(stand)
+            low, yaw = between(sit.TAIL_LOW, s) + 0.7 * tap, math.radians(table(sit.TAIL_YAW, s, 0.06)) * wrap
+            slope = (low + at[1]) / L / (1 + sit.HANG * (1 - d))         # it hangs in a soft slope from a raised rump
+            fall = max(-1.2, min(1.2, math.asin(max(-1.0, min(1.0, slope)))))
+            q1 = Quaternion((0, 0, 1), -yaw) @ Quaternion((0, 1, 0), -fall) @ rest.rotation_difference(Vector((1, 0, 0)))
+            if q0.dot(q1) < 0:
+                q1 = -q1
+            q = q0.slerp(q1, drop)
+            way = q @ rest.normalized()
+            TURNS[i] = q
+            at, x = (at[0] + way.x * L, at[1] - way.z * L), x - way.y * L
+        else:
+            at, x = add(at, rot((math.cos(up) * math.cos(side), -math.sin(up) * math.cos(side)), da), L), x + L * math.sin(side)
         done += L
-        at, x = add(at, rot((math.cos(up) * math.cos(side), -math.sin(up) * math.cos(side)), da), L), x + L * math.sin(side)
         J[f"tail{i + 1}"] = (body(mt[i + 1]), 0.0) if straight else (at, x)
     # to world
     out = {}
@@ -407,11 +470,11 @@ def joints_at(f):
     Frame 0 is not part of the video. The hair is grown on it, so there the tail is straight: combed on a bent tail,
     the strands would stand out at the bend."""
     return pose_joints(2 * math.pi * (max(0, f - 1) % WALK) / STRIDE_FRAMES,
-                       f - PAUSE_AT if args.pause and f >= PAUSE_AT else None, straight=f == 0)
+                       f - CLIP_AT if CLIP and f >= CLIP_AT else None, straight=f == 0)
 
 
-BONES = [("hips", "pelvis", "hips"), ("chest", "hips", "chest"), ("neck", "neck", "headj"), ("head", "headj", "nose"),
-         ("spine_front", "chest", "neck")]
+BONES = [("hips", "pelvis", "hips"), ("loin", "hips", "waist"), ("chest", "waist", "chest"), ("neck", "neck", "headj"),
+         ("head", "headj", "nose"), ("spine_front", "chest", "neck")]
 for _name, _, _kind, _ in LEGS:
     if _kind == "fore":
         BONES += [(f"{_name}_scap", f"{_name}_scap", f"{_name}_shoulder"), (f"{_name}_upper", f"{_name}_shoulder", f"{_name}_elbow"),
@@ -1134,7 +1197,7 @@ def blink(f):
     start, shut, rest, reopen = BLINK
     ease = lambda v: (lambda t: t * t * (3 - 2 * t))(max(0.0, min(1.0, v)))
     b = min(ease((f - start) / shut), 1 - ease((f - start - shut - rest) / reopen))
-    return max(b, SOFT_EYES * pause.glance(f - PAUSE_AT)) if args.pause and f >= PAUSE_AT else b
+    return max(b, SOFT_EYES * CLIP.glance(f - CLIP_AT)) if CLIP and f >= CLIP_AT else b
 
 
 def lid_frames():
@@ -1366,13 +1429,13 @@ def add_whiskers(cat, rig):
     print(f"WHISKERS {len(bind)}")
 
 
-def build_armature(J0):
+def build_armature(J0, bones=None):
     arm = bpy.data.armatures.new("CatRig")
     rig = bpy.data.objects.new("CatRig", arm)
     bpy.context.scene.collection.objects.link(rig)
     bpy.context.view_layer.objects.active = rig
     bpy.ops.object.mode_set(mode="EDIT")
-    for name, a, b in BONES:
+    for name, a, b in bones or BONES:
         eb = arm.edit_bones.new(name)
         eb.head, eb.tail = J0[a], J0[b]
     bpy.ops.object.mode_set(mode="OBJECT")
@@ -1418,7 +1481,8 @@ def skin(cat, J0, up=40.0):
         ob.select_set(True); bpy.context.view_layer.objects.active = ob
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     scale_apply(cat, up)
-    tmp = build_armature({k: v * up for k, v in J0.items()})
+    whole_back = [(n, "hips", b) if n == "chest" else (n, a, b) for n, a, b in BONES if n != "loin"]
+    tmp = build_armature({k: v * up for k, v in J0.items()}, whole_back)
     bpy.ops.object.select_all(action="DESELECT")
     cat.select_set(True); tmp.select_set(True)
     bpy.context.view_layer.objects.active = tmp
@@ -1430,6 +1494,39 @@ def skin(cat, J0, up=40.0):
     cat.parent = None
     bpy.data.objects.remove(tmp)
     scale_apply(cat, 1.0 / up)
+    # The back bends only when the cat sits. Its two pieces share what one bone would hold, so the walk stays the same.
+    chest, loin = cat.vertex_groups["chest"], cat.vertex_groups.new(name="loin")
+    a, along = J0["hips"], J0["chest"] - J0["hips"]
+    for v in cat.data.vertices:
+        w = next((g.weight for g in v.groups if g.group == chest.index), 0.0)
+        k = smooth(0.2, 0.8, (v.co - a).dot(along) / along.length_squared)
+        if w:
+            chest.add([v.index], w * k, "REPLACE")
+            loin.add([v.index], w * (1 - k), "REPLACE")
+
+
+def smooth_creases(cat):
+    """Evens out the creases of the folded hind legs, only as far as the cat has sat down."""
+    group = cat.vertex_groups.new(name="crease")
+    for v in cat.data.vertices:
+        u, z = v.co.x / SM, v.co.z / SM
+        w = smooth(0.0, 1.5, u) * smooth(1.6, 2.6, z) * (1 - smooth(5.0, 5.4, u))
+        if w > 0.001:
+            group.add([v.index], w, "REPLACE")
+    mod = cat.modifiers.new("Creases", "CORRECTIVE_SMOOTH")
+    mod.vertex_group, mod.iterations, mod.smooth_type = group.name, sit.SMOOTH, "LENGTH_WEIGHTED"
+    for f in range(TOTAL + 2):
+        mod.factor = 0.5 * sit.state(f - CLIP_AT)["down"]
+        mod.keyframe_insert("factor", frame=f)
+
+
+def tail_turns(f):
+    """How each tail bone is turned in frame f of the sit. STRETCH_TO would twist them once the tail bends all the way round."""
+    J = joints_at(f)
+    if f >= CLIP_AT:
+        return dict(TURNS)
+    way = lambda i: J[f"tail{i + 1}"] - J[f"tail{i}"]                                # simply walking: what STRETCH_TO does
+    return {i: (W3(*TAIL[i + 1]) - W3(*TAIL[i])).rotation_difference(way(i)) for i in range(len(TAIL) - 1)}
 
 
 def drive_rig(rig, frames):
@@ -1447,9 +1544,17 @@ def drive_rig(rig, frames):
             e.location = J[n]
             e.keyframe_insert("location", frame=f)
     coll.hide_render = True
+    turns = {f: tail_turns(f) for f, _ in frames} if args.sit else {}
     for name, a, b in BONES:
         pb = rig.pose.bones[name]
         c1 = pb.constraints.new("COPY_LOCATION"); c1.target = empties[a]
+        if args.sit and name.startswith("tail_"):
+            pb.rotation_mode = "QUATERNION"
+            m = pb.bone.matrix_local.to_3x3()
+            for f in turns:
+                pb.rotation_quaternion = (m.inverted() @ turns[f][int(name[5:])].to_matrix() @ m).to_quaternion()
+                pb.keyframe_insert("rotation_quaternion", frame=f)
+            continue
         c2 = pb.constraints.new("STRETCH_TO"); c2.target = empties[b]; c2.volume = "NO_VOLUME"
         # sagittal limbs keep their side axis; neck, head and tail may also swing sideways
         c2.keep_axis = "SWING_Y" if name in ("neck", "head") or name.startswith("tail") else "PLANE_X"
@@ -1457,6 +1562,18 @@ def drive_rig(rig, frames):
         if name == "head":
             empties[a].scale = (HEAD,) * 3
             pb.constraints.new("COPY_SCALE").target = empties[a]
+        if args.sit and name in ("br_upper", "bl_upper", "hips"):     # the folded thighs bulge, the rump spreads sideways
+            c3 = pb.constraints.new("COPY_SCALE")
+            c3.target, c3.use_y = empties[a], False
+            m = pb.bone.matrix_local.to_3x3()
+            across = 0 if abs(m.col[0].y) > abs(m.col[2].y) else 2
+            for f, _ in frames:
+                down = sit.state(f - CLIP_AT)["down"]
+                size = [1 + sit.HAUNCH * down] * 3 if name != "hips" else [1.0] * 3
+                if name == "hips":
+                    size[across] = 1 + sit.RUMP * down
+                empties[a].scale = size
+                empties[a].keyframe_insert("scale", frame=f)
 
 
 def orbit(t):
@@ -1640,6 +1757,8 @@ def build():
     add_ears(cat, rig)
     mod = cat.modifiers.new("Armature", "ARMATURE")
     mod.object = rig
+    if args.sit:
+        smooth_creases(cat)
     cat.parent = rig
     add_eyes(cat, rig, lids)
     add_lids(cat, rig, lids)
@@ -1733,7 +1852,7 @@ def flicks(f, twitch=TWITCH):
 
 def twins():
     """{frame: earlier frame that looks exactly the same}: walk loops repeat, except where the cat blinks, flicks an
-    ear or pauses."""
+    ear or stops."""
     if args.cinematic:                                        # the camera never stands still
         return {}
     seen, same = {}, {}
@@ -1746,7 +1865,7 @@ def twins():
 
 
 def borrow(sc):
-    """--pause begins with a plain walk loop. Take its frames from the side view, if that was rendered with the same
+    """--pause and --sit begin with a plain walk loop. Take its frames from the side view, if that was rendered with the same
     settings: then its first frame looks the same as ours."""
     import numpy as np
     side_view = lambda f: os.path.join(args.out, "loop", "frame_%04d.png" % f)
@@ -1775,7 +1894,7 @@ def render_loop(sc):
         if not args.resume or n > LAST or not whole(old):
             os.remove(old)
 
-    if args.pause:
+    if CLIP:
         borrow(sc)
     same = twins()
     for f, first in same.items():

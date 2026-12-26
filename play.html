@@ -13,7 +13,8 @@
 </head>
 <body>
 <!-- Looping player for the Blender cat.
-     ?v=cinematic plays the orbiting camera, ?v=pause the clip in which the cat stops (default: the side view).
+     ?v=cinematic plays the orbiting camera, ?v=pause the clip in which the cat stops, ?v=sit the one in which it sits
+     down (default: the side view).
      ?walk=1 lets the side view walk across the window now and then. Click the window to call it at once.
          &size=50   how tall its picture is, in % of the window
          &rest=20   the longest it stays away between two crossings, in seconds
@@ -25,7 +26,7 @@
 <p hidden></p>
 <script>
   const q = new URLSearchParams(location.search);
-  const shot = ['cinematic', 'pause'].includes(q.get('v')) ? q.get('v') : 'walk';
+  const shot = ['cinematic', 'pause', 'sit'].includes(q.get('v')) ? q.get('v') : 'walk';
   const walk = shot === 'walk' && q.get('walk') === '1';
   const video = document.querySelector('video');
   const file = `renders/model/cat_model_${shot}_alpha.webm`;
@@ -63,19 +64,21 @@
     const far = t => t;
     const eased = (a, b, t) => { const u = Math.min(1, Math.max(0, (t - a) / (b - a)));
                                  return (b - a) * (u ** 3 - u ** 4 / 2) + Math.max(0, t - b); };
+    const stopping = (a, b) => t => t - eased(8, 76, t) + eased(a, b, t);      // stop and start in pause.py and sit.py
     const second = video.cloneNode();
-    const extra = [0, 1].map(() => Object.assign(video.cloneNode(), { src: 'renders/model/cat_model_pause_alpha.webm' }));
+    const tape = name => Object.assign(video.cloneNode(), { src: `renders/model/cat_model_${name}_alpha.webm` });
+    const pauses = [tape('pause'), tape('pause')], sits = [tape('sit')];
     const clips = {
       flick: { tapes: [video, second], from: 0, to: 104, far },
       blink: { tapes: [video, second], from: 104, to: 208, far },
-      plain: { tapes: extra, from: 0, to: 104, far },
-      pause: { tapes: extra, from: 104, to: 416,           // STOP and START in pause.py
-               far: t => t - eased(8, 76, t) + eased(218, 286, t) },
+      plain: { tapes: pauses, from: 0, to: 104, far },
+      pause: { tapes: pauses, from: 104, to: 416, far: stopping(218, 286) },
+      sit: { tapes: sits, from: 104, to: 520, far: stopping(300, 364) },
     };
-    const PAUSE_IN = clips.pause.far(100);         // walked in that clip by the time the cat stands
+    const STOP_IN = clips.pause.far(100);          // walked in a clip by the time the cat stands
     const ENTER = 0.08;                            // the picture's empty edge in front of the whiskers
 
-    let W, H, w, h, gone, back, count, stopAt, now, next, timer, crossing = false;
+    let W, H, w, h, gone, back, count, stopAt, stopAs, now, next, timer, crossing = false;
 
     function measure() {
       W = Math.round(innerWidth * devicePixelRatio);
@@ -87,7 +90,7 @@
 
     function choose() {                            // the clip that comes next, wound to its first frame
       const last = next && next.name;
-      const name = count === stopAt ? 'pause' : !clips.plain ? pick(['flick', 'blink'])
+      const name = count === stopAt ? stopAs : !clips.plain ? pick(['flick', 'blink'])
         : pick(['plain', 'plain', 'flick', 'blink'].filter(n => n === 'plain' || n !== last));
       const clip = clips[name], tape = clip.tapes.find(t => !now || t !== now.tape);
       count++;
@@ -104,12 +107,13 @@
       count = 0;                                   // clips used
       gone = ENTER;                                // distance walked, in picture widths
       back = Math.random() < 0.5;                  // walking to the right
-      const stops = [];                            // clips after which a pause would show the whole cat
+      const stops = [];                            // clips after which a stop would show the whole cat
       for (let n = 0; n < 40; n++) {
-        const at = ENTER + (n * 104 + PAUSE_IN) * STEP;
+        const at = ENTER + (n * 104 + STOP_IN) * STEP;
         if (at > 0.82 && at < W / w + 0.08) stops.push(n);   // its tail and whiskers, in picture widths
       }
-      stopAt = clips.pause && stops.length && Math.random() < 0.7 ? pick(stops) : -1;
+      stopAs = pick(['pause', 'sit'].filter(name => clips[name]));
+      stopAt = stopAs && stops.length && Math.random() < 0.7 ? pick(stops) : -1;
       now = next = null;
       choose();
       roll();
@@ -161,9 +165,10 @@
     const on = q.get('on');
     const signals = { scene: ['obsSceneChanged'], live: ['obsStreamingStarted', 'obsVirtualcamStarted'] };
     const ready = tape => new Promise((yes, no) => { tape.addEventListener('loadeddata', yes); tape.addEventListener('error', no); });
-    const tapes = [video, second, ...extra];
-    for (const tape of tapes) tape.preload = 'auto';
-    Promise.all(extra.map(ready)).catch(() => { delete clips.plain; delete clips.pause; })      // not rendered: do without
+    for (const tape of [video, second, ...pauses, ...sits]) tape.preload = 'auto';
+    const without = (tapes, ...names) =>           // a video that isn't rendered: do without its clips
+      Promise.all(tapes.map(ready)).catch(() => { for (const name of names) delete clips[name]; });
+    Promise.all([without(pauses, 'plain', 'pause'), without(sits, 'sit')])
       .then(() => video.readyState > 1 || ready(video)).then(() => {
         addEventListener('click', cross);
         for (const word of on ? on.split(',') : [])

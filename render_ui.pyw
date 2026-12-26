@@ -34,10 +34,13 @@ VIDEOS = [
          args=["--save", "cat_model_walk.blend"]),
     dict(key="pause", name="Stop and look", total=416, minutes=46, file="cat_model_pause", still=233,
          play=[("Play", "?v=pause")], args=["--pause"]),
+    dict(key="sit", name="Sit down", total=520, minutes=60, file="cat_model_sit", still=295,
+         play=[("Play", "?v=sit")], args=["--sit"]),
     dict(key="cinematic", name="Cinematic", total=312, minutes=48, file="cat_model_cinematic", still=60,
          play=[("Play", "?v=cinematic")], args=["--cinematic"]),
 ]
 ENCODE_SECONDS = 60
+PREVIEW = 200, 112
 
 
 # ---------------------------------------------------------------- what is going on
@@ -122,12 +125,12 @@ class Card(tk.Frame):
         self.proc = self.stopped = None
         z = app.z
         self.pic = tk.Label(self, bg=BG, bd=0)
-        self.pic.grid(row=0, column=0, rowspan=4, padx=z(14), pady=z(14))
-        self.blank = tk.PhotoImage(width=z(224), height=z(126))
+        self.pic.grid(row=0, column=0, rowspan=4, padx=z(12), pady=z(10))
+        self.blank = tk.PhotoImage(width=z(PREVIEW[0]), height=z(PREVIEW[1]))
         self.pic.config(image=self.blank)
         self.columnconfigure(1, weight=1)
         head = tk.Frame(self, bg=CARD)
-        head.grid(row=0, column=1, sticky="ew", padx=(0, z(16)), pady=(z(14), 0))
+        head.grid(row=0, column=1, sticky="ew", padx=(0, z(16)), pady=(z(8), 0))
         tk.Label(head, text=v["name"], bg=CARD, fg=INK, padx=0, bd=0, font=("Segoe UI Semibold", 13)).pack(side="left")
         self.pct = tk.Label(head, bg=CARD, fg=INK, padx=0, bd=0, font=("Segoe UI Semibold", 13))
         self.pct.pack(side="right")
@@ -139,7 +142,7 @@ class Card(tk.Frame):
         self.line = tk.Label(self, bg=CARD, fg=SOFT, padx=0, bd=0, font=("Segoe UI", 10), anchor="w", justify="left")
         self.line.grid(row=2, column=1, sticky="ew", padx=(0, z(16)))
         row = tk.Frame(self, bg=CARD)
-        row.grid(row=3, column=1, sticky="w", pady=(z(8), z(14)))
+        row.grid(row=3, column=1, sticky="w", pady=(z(6), z(10)))
         self.main = self.button(row, self.act)
         self.play = [self.button(row, lambda page=page: self.open_player(page)) for _, page in v["play"]]
         for b, (text, _) in zip(self.play, v["play"]):
@@ -207,7 +210,7 @@ class Card(tk.Frame):
             tag = path and (path, os.path.getmtime(path))
             if not tag or tag == self.shown:
                 return
-            w, h = self.app.z(224), self.app.z(126)
+            w, h = (self.app.z(n) for n in PREVIEW)
             if Image:
                 im = Image.open(path).convert("RGBA")
                 back = Image.new("RGBA", im.size, BG)
@@ -276,11 +279,13 @@ class App:
         root.minsize(self.z(620), 0)
         self.cards = [Card(self, v) for v in VIDEOS]
         for c in self.cards:
-            c.pack(fill="x", padx=self.z(14), pady=(self.z(14), 0))
+            c.pack(fill="x", padx=self.z(14), pady=(self.z(10), 0))
         self.note = tk.Label(root, bg=BG, fg=SOFT, font=("Segoe UI", 9), anchor="w", justify="left", wraplength=self.z(590))
-        self.note.pack(fill="x", padx=self.z(16), pady=self.z(10))
+        self.note.pack(fill="x", padx=self.z(16), pady=self.z(8))
         self.message = ""
-        root.geometry(f"{self.z(640)}x{self.z(400)}")
+        root.update_idletasks()
+        w, h = self.z(640), root.winfo_reqheight()
+        root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{max(0, (root.winfo_screenheight() - h) // 3)}")
         root.resizable(True, False)
         self.tick()
 

@@ -8,7 +8,7 @@ Angles are in degrees: 0 points straight back, 90 up, beyond 90 forward over the
 """
 import math
 
-from pause import ease, pace
+from pause import ease
 
 LOOP = 104                                      # frames of a walk loop; every wave fits into it a whole number of times
 WAVE = (128, 186, 29)                           # the tip waves to the viewer: from, to, frames per wave
@@ -20,12 +20,12 @@ def swell(a, b, t):
     return math.sin(math.pi * max(0.0, min(1.0, (t - a) / (b - a)))) ** 2
 
 
-def angles(s, f, t=None):
-    """Direction at s (0 root .. 1 tip) in frame f of the walk loop: (up, sideways). t: frames into the pause."""
+def angles(s, f, t=None, step=1.0):
+    """Direction at s (0 root .. 1 tip) in frame f of the walk loop: (up, sideways). t: frames into the pause.
+    step: how much the walk still moves the tail, 1 walking .. 0 standing. The sit lays it down from there (sit.py)."""
     w = 2 * math.pi * f / LOOP
-    step, hello, more, tip, aside = 1.0, 0.0, 0.0, 0.0, 0.0
+    hello, more, tip, aside = 0.0, 0.0, 0.0, 0.0
     if t is not None:
-        step = pace(t)
         hello = ease(100, 140, t) - ease(204, 262, t)
         more = 13 * swell(34, 100, t) - 9 * swell(204, 262, t)                      # carried on by its own weight
         tip = 24 * math.sin(2 * math.pi * (t - WAVE[0]) / WAVE[2]) * swell(*WAVE[:2], t) ** 0.5
