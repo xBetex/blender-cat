@@ -170,7 +170,7 @@ if QUICK:
     SHOT, VIDEO = f"{SHOT}_{QUICK}", f"{VIDEO}_{QUICK}"
 # What the frames look like. Frames made with another look are never mixed into a video. Raise the version when a change to
 # the cat would show next to the videos made before it.
-LOOK = dict(version=3, coat=args.coat, res=list(args.res), samples=args.samples, clean=args.clean, fur=args.fur, hairs=args.hairs,
+LOOK = dict(version=4, coat=args.coat, res=list(args.res), samples=args.samples, clean=args.clean, fur=args.fur, hairs=args.hairs,
             cam=args.cam, **(dict(orbit=args.orbit) if args.cinematic else {}))
 if max(args.stills, default=0) > TOTAL:
     stop(f"--stills: this video has frames 1 to {TOTAL}")
@@ -306,6 +306,7 @@ def ik2(root, target, l1, l2, pole):
 THIGH = (math.radians(26), math.radians(8.0), math.radians(9))     # the thigh points forward: standing, more per unit the paw is
                                                 # ahead, and more in the air. A cat's hip turns through some 45 degrees
 GLANCE = (math.radians(22), math.radians(34))   # how far neck and head turn to look at the viewer
+TILT = math.radians(5), math.radians(14)        # and how far they tilt to one side as it does
 
 
 def rest_joints():
@@ -331,6 +332,7 @@ def pose_joints(phase, t=None, straight=False):
         pace, paws, glance = CLIP.STOP.pace(t), CLIP.STOP.paws(t), CLIP.glance(t)
         now = sit.state(t) if args.sit else None
     paws = paws or gait.paws(phase)
+    behind = 0.0 if t is None else CLIP.STOP.back(t)            # the sitting cat is further back in the picture
     trunk = gait.body(phase, pace)
     J = {}
     # rigid body: each end rises and sinks on its own, and the stance is a little lower than the model's
@@ -422,12 +424,13 @@ def pose_joints(phase, t=None, straight=False):
             T = add(A, rot(sub(r_toe, r_ank), turn + (flat - turn) * now["far"]))
             pole = 1                                          # the knee stays in front of the leg however far it folds
             out_x = sit.KNEE_OUT * d
-        Mj, E2 = ik2(R, E, length(sub(r_mid, r_root)), length(sub(r_end, r_mid)), pole)
+        thigh = length(sub(r_mid, r_root)) * (1 + sit.REACH * d if now and kind == "hind" else 1)
+        Mj, E2 = ik2(R, E, thigh, length(sub(r_end, r_mid)), pole)
         if now and kind == "hind":                            # hip on the heel: no triangle left, so the thigh is guided
             near = 1 - smooth(0.7, 1.9, length(sub(E, R)))
             a = math.atan2(-(Mj[1] - R[1]), -(Mj[0] - R[0]))
             a += (math.radians(sit.THIGH) - a) * near
-            Mj, E2 = add(R, (-math.cos(a), -math.sin(a)), length(sub(r_mid, r_root))), E
+            Mj, E2 = add(R, (-math.cos(a), -math.sin(a)), thigh), E
         pts = {root: R, mid_j: Mj, end_j: E2, "ankle": A, "toe": T}
         if top:
             pts[top] = add(front(uv(L[top])), (0.05 * p["ahead"] * pace, -0.12 * carries * pace))
@@ -470,7 +473,7 @@ def pose_joints(phase, t=None, straight=False):
             (u, vv), x = v
         else:
             (u, vv), x = v, 0.0
-        out[k] = W3(u, -vv, x)
+        out[k] = W3(u + behind, -vv, x)
     return out
 
 
@@ -531,7 +534,8 @@ LIP = [(0.0, 6.655, 6.62), (0.1, 6.625, 6.56), (0.2, 6.565, 6.50), (0.3, 6.505, 
 # radius, height along the skin.
 RELIEF = [
     ((-4.86, 6.70, 0.22), 0.38, 0.075),         # whisker pads
-    ((-4.78, 6.28, 0.0), 0.38, 0.06),           # chin
+    ((-4.78, 6.28, 0.0), 0.30, 0.03),           # chin, narrow
+    ((-4.55, 6.22, 0.36), 0.36, -0.05),
     ((-3.75, 6.42, 0.92), 1.0, 0.12),           # cheeks: wide and low, one curve from the ear to the jaw
     ((-4.15, 7.80, 0.42), 0.45, 0.05),          # brows
     ((-4.55, 6.98, 0.34), 0.34, -0.02),         # hollows beside the nose
@@ -548,8 +552,20 @@ def lip(x, new=True):
             return a[k] + (b[k] - a[k]) * (x - a[0]) / (b[0] - a[0])
 
 
+def open_eyes(cat):
+    """Larger eyes, a little slanted: the lids and the skin around them turn and move out from the middle of the eye."""
+    for v in cat.data.vertices:
+        side = 1 if v.co.y < 0 else -1
+        c = W3(EYE_C[0], EYE_C[1], side * EYE_C[2])
+        k = smooth(EYE_R + 0.5, EYE_R, (v.co - c).length / SM)
+        if k:
+            ax = W3(EYE_AXIS[0], EYE_AXIS[1], side * EYE_AXIS[2])
+            v.co = c + Quaternion(ax, side * SLANT * k) @ (v.co - c) * (1 + (BIGGER - 1) * k)
+
+
 def sculpt_face(cat):
-    """Give the face more relief and a calm mouth. The eyes and lids stay as they are."""
+    """Give the face more relief and a calm mouth."""
+    open_eyes(cat)
     moved = []
     for v in cat.data.vertices:
         u, z, x = v.co.x / SM, v.co.z / SM, abs(v.co.y) / SM
@@ -598,15 +614,15 @@ def soften(cat, head):
 def nose_pad(co):
     """1 on the bare nose leather, 0 on the fur around it."""
     u, z, x = co.x / SM, co.z / SM, abs(co.y) / SM
-    wide = 0.05 + 0.17 * smooth(6.86, 6.94, z)
-    return smooth(6.85, 6.88, z) * smooth(7.075, 7.045, z) * smooth(wide + 0.02, wide - 0.015, x) * smooth(-4.78, -4.84, u)
+    wide, top = 0.04 + 0.165 * smooth(6.84, 7.06, z), 7.065 - 1.6 * x * x              # a rounded triangle
+    return smooth(6.85, 6.88, z) * smooth(top + 0.015, top - 0.02, z) * smooth(wide + 0.02, wide - 0.015, x) * smooth(-4.78, -4.84, u)
 
 
 def lips(co):
     """1 on the dark line of the mouth, 0 away from it."""
     u, z, x = co.x / SM, co.z / SM, abs(co.y) / SM
     below = lip(x) - z
-    return smooth(-0.03, 0.0, below) * smooth(0.13, 0.08, below) * smooth(0.5, 0.45, x) * smooth(-4.2, -4.3, u)
+    return smooth(-0.03, 0.0, below) * smooth(0.13, 0.08, below) * smooth(0.36, 0.24, x) * smooth(-4.2, -4.3, u)
 
 
 def tune_coat(cat, lids):
@@ -666,11 +682,21 @@ def tune_coat(cat, lids):
             eye = math.dist((u, z, x), EYE_C) - EYE_R             # brightened in proportion, so the markings stay
             pads = smooth(6.90, 6.78, z) * smooth(-4.45, -4.75, u) * smooth(0.03, 0.08, x) * (z > lip(x))
             chin = smooth(lip(x) - 0.12, lip(x) - 0.2, z) * smooth(-4.2, -4.5, u)
-            more += 0.45 * pads + 0.35 * chin + 0.4 * smooth(0.05, 0.10, eye) * smooth(0.42, 0.08, eye)
-            soft = 0.75 * smooth(-4.1, -4.45, u) * smooth(7.6, 7.25, z) * smooth(0.08, 0.2, abs(lip(x) - 0.04 - z)) * smooth(0.03, 0.12, eye)
-            if soft > 0.01 and not nose_pad(v.co):                # blur the painted edges beside the nose and under the eyes
-                near = skin.find_n(v.co, 120)
-                more += soft * (sum(lum[i] for _, i, _ in near) / len(near) / max(lum[v.index], 0.02) - 1)
+            above = 1 + 0.9 * smooth(0.40, 0.2, x) * smooth(7.2, 7.5, z)                     # palest over the inner corners
+            more += 0.45 * pads + 0.2 * chin + 0.45 * above * smooth(0.05, 0.10, eye) * smooth(0.42, 0.08, eye)
+            mud = max(smooth(0.42, 0.12, math.dist((u, z, x), (-4.55, 6.93, 0.32))) * smooth(0.02, 0.1, eye),
+                      smooth(0.40, 0.2, math.dist((u, z, x), (-4.78, 6.93, 0.32))) * smooth(0.15, 0.24, x))
+            if mud and not nose_pad(v.co):                        # the texture is painted almost black beside the nose
+                more += mud * max(0.0, min(4.0, 0.19 / max(lum[v.index], 0.015) - 1) - more)
+            over = z - 7.065 + 1.6 * x * x                        # above the nose leather, see nose_pad
+            edge = smooth(-0.03, 0.0, over) * smooth(0.22, 0.12, over) * smooth(0.32, 0.22, x) * smooth(-4.55, -4.7, u)
+            if edge:                                              # an even tone there: the painted highlight showed as white specks
+                more += edge * (0.17 / max(lum[v.index], 0.01) - 1 - more)
+        if u < -2.9 and z > 7.55 and not ear:                     # the M on a tabby's forehead
+            inner, outer = 0.10 + 0.02 * math.sin(9 * z), 0.29 + 0.22 * (z - 7.7)
+            line = max(smooth(0.055, 0.02, abs(x - inner)), smooth(0.06, 0.02, abs(x - outer)))
+            line *= smooth(7.62, 7.78, z) * smooth(-2.9, -3.3, u) * smooth(0.02, 0.1, math.dist((u, z, x), EYE_C) - EYE_R)
+            more += line * MARKS[args.coat] * (-0.66 - more)
         ring = 0.0
         if far[v.index] < 0.16:
             around = coat.find_n(v.co, 8)
@@ -701,10 +727,15 @@ COATS = {
     "gray-tabby": [(0.0, (17, 18, 21)), (0.045, (32, 34, 39)), (0.1, (66, 70, 78)), (0.18, (112, 117, 126)),
                    (0.3, (155, 160, 168)), (0.5, (212, 215, 220))],
 }
+MARKS = {"brown": 1.0, "ginger": 0.8, "gray": 0.25, "gray-tabby": 1.0}         # how strong the M on the forehead is
 TAIL_TIP = {"brown": 0.62, "ginger": 0.3, "gray": 0.12, "gray-tabby": 0.62}       # how much darker the tip of the tail is
-NOSE = {"brown": (114, 80, 72), "ginger": (176, 116, 100), "gray": (74, 72, 80), "gray-tabby": (122, 86, 84)}
+NOSE = {"brown": (114, 80, 72), "ginger": (176, 116, 100), "gray": (74, 72, 80), "gray-tabby": (112, 74, 68)}
 SEAM = {"gray": 0.46, "gray-tabby": 0.27}       # how dark the lids' edge is against the coat; near 0 it looks drawn on
-EYES = {"gray": ((176, 128, 58), (150, 80, 28))}            # iris near the pupil and at its rim; the others are green to amber
+# The iris: round the pupil, the rest of it, its bright lower half, the flecks along its lower edge, and how many
+IRISES = {"green": ((128, 150, 82), (40, 100, 66), (92, 146, 100), (104, 74, 42), 0.85),
+          "turquoise": ((74, 120, 108), (28, 88, 98), (84, 146, 148), (40, 66, 64), 0.35),
+          "gold": ((66, 112, 48), (146, 126, 30), (200, 180, 84), (112, 68, 22), 0.8)}
+EYES = {"brown": "turquoise", "gray-tabby": "green", "gray": "gold", "ginger": "gold"}
 
 
 def coat_color(nt, eye_rim=False):
@@ -1059,11 +1090,13 @@ def fur_region(cat, mat, name, lay, lift, count, seed):
 
 # ---------------------------------------------------------------- eyes and whiskers
 # Eyeballs fitted to the model's own sculpted eyes (mesh units; mirrored for the far side)
-EYE_C, EYE_R = (-4.054, 7.265, 0.342), 0.43     # (u, z, x) centre, radius
+BIGGER, SLANT = 1.14, math.radians(9)           # the eyes against the sculpted ones: larger, the outer corner higher
+EYE_C, EYE_R = (-4.054, 7.265, 0.342), 0.43 * BIGGER            # (u, z, x) centre, radius
 EYE_AXIS = (-0.386, 0.048, 0.16)                # (u, z, x) direction of gaze: ahead and a little outward
 IRIS = math.radians(30)                         # half-angle of the iris; it nearly fills a cat's eye opening
 # The eyeball lies just behind the rim of the socket (radius 0.419 to 0.441), so it never shows through skin or lids
-BALL, CORNEA, BULGE = 0.408, 0.413, 0.028       # radius of the ball, of the clear shell over it, and its extra curve in front
+# (before BIGGER). Radius of the ball, of the clear shell over it, and its extra curve in front:
+BALL, CORNEA, BULGE = 0.408 * BIGGER, 0.413 * BIGGER, 0.028 * BIGGER
 
 
 def group_mix(cat, verts):
@@ -1122,25 +1155,42 @@ def eye_socket(cat):
     return lids, set(dig)
 
 
-def iris_image(n=512, span=1.35):
-    """Amber-green iris with fibres and a dark limbal ring. span = half-width in iris radii."""
+def iris_image(n=768, span=1.35):
+    """The iris: fine fibres, darker above and lit up below, another colour round the pupil, flecks along the lower edge and a
+    dark rim. span = half-width in iris radii."""
     import numpy as np
+    near, main, light, fleck, many = IRISES[EYES[args.coat]]
+    rng = np.random.default_rng(7)
     g = (np.arange(n) + 0.5) / n * 2 * span - span
     X, Y = np.meshgrid(g, g)
     r, th = np.hypot(X, Y), np.arctan2(Y, X)
     st = lambda a, b, v: (lambda t: t * t * (3 - 2 * t))(np.clip((v - a) / (b - a), 0, 1))
     lin = lambda c: (np.array(c, float) / 255) ** 2.2
-    fib = np.zeros_like(r)
-    rng = np.random.default_rng(7)
-    for k in (23, 41, 67, 97, 139):                            # fibres: angular waves that wander with radius
-        fib += np.sin(k * th + rng.uniform(0, 6.28) + 1.6 * np.sin(r * rng.uniform(5, 9) + rng.uniform(0, 6.28))) / 5
-    t = st(0.25, 0.95, r + 0.07 * fib)[..., None]
-    inner, outer = EYES.get(args.coat, ((122, 138, 80), (152, 124, 66)))
-    col = lin(inner) * (1 - t) + lin(outer) * t
-    col = col * (1 + 0.38 * fib * st(0.2, 0.5, r))[..., None]
-    col = col * (1 - 0.5 * st(0.8, 1.0, r))[..., None]         # limbal ring
-    out = st(0.97, 1.05, r)[..., None]
-    col = col * (1 - out) + lin((78, 71, 64)) * out             # what little shows beyond the iris
+
+    def noise(shape, far):                                      # soft random hills, far = (rows, columns) wide
+        a, b = np.fft.fftfreq(shape[0])[:, None] * far[0], np.fft.rfftfreq(shape[1])[None] * far[1]
+        v = np.fft.irfft2(np.fft.rfft2(rng.standard_normal(shape)) * np.exp(-20 * (a * a + b * b)), shape)
+        return v / v.std()
+
+    def fibres(rows, cols, far, angle):                         # the same hills, drawn out from the pupil to the rim
+        v = noise((rows, cols), far)
+        i, j = np.clip(r / 1.5, 0, 0.999) * (rows - 1), angle / (2 * np.pi) % 1 * cols
+        i0, j0 = i.astype(int), j.astype(int) % cols
+        a, b, i1, j1 = i - i0, j % 1, np.minimum(i0 + 1, rows - 1), (j0 + 1) % cols
+        return (v[i0, j0] * (1 - a) + v[i1, j0] * a) * (1 - b) + (v[i0, j1] * (1 - a) + v[i1, j1] * a) * b
+    bend = 0.05 * fibres(64, 256, (14, 10), th)
+    fibre = 0.5 * fibres(128, 1024, (20, 5), th + bend) + 0.5 * fibres(128, 2048, (12, 4), th - bend)
+    rough, lace, cloud = (noise((n, n), (n * k, n * k)) for k in (0.02, 0.035, 0.16))
+    col = lin(main) * np.ones((n, n, 1))
+    mix = lambda c, k: col * (1 - k[..., None]) + lin(c) * k[..., None]
+    col = mix(light, np.clip(0.12 + 0.62 * st(0.45, -0.75, Y + 0.12 * cloud) + 0.12 * fibre * st(0.15, 0.5, r), 0, 1) * st(0.15, 0.55, r))
+    col = mix(near, 0.85 * st(0.62, 0.2, r + 0.05 * fibre))
+    col = col * (1 + 0.12 * fibre * st(0.12, 0.45, r) + 0.09 * rough)[..., None]
+    root = st(0.58, 0.88, r + 0.05 * cloud) * st(1.02, 0.95, r) * st(0.35, -0.35, Y + 0.12 * cloud)
+    col = mix(fleck, np.clip(many * root * st(0.2, 0.8, lace + 0.35 * rough + 0.5 * root), 0, 1))
+    col = col * (1 - 0.62 * st(0.80, 0.99, r))[..., None]
+    rim = st(0.955, 1.03, r)[..., None]
+    col = col * (1 - rim) + lin((30, 25, 23)) * rim             # what little shows beyond the iris
     px = np.ones((n, n, 4), np.float32)
     px[..., :3] = np.clip(col, 0, 1)
     img = bpy.data.images.new("Iris", n, n, float_buffer=True)
@@ -1702,6 +1752,47 @@ def smooth_creases(cat):
         mod.keyframe_insert("factor", frame=f)
 
 
+def haunches(cat, frames):
+    """The folded hind legs: under the skin of each a muscle, an ellipsoid, grows as the cat sits down and pushes the skin out
+    into a round haunch. While the cat walks it is a speck deep inside, so nothing changes."""
+    import bmesh
+    group = cat.vertex_groups.new(name="haunch")
+    for v in cat.data.vertices:
+        u, z = v.co.x / SM, v.co.z / SM
+        w = smooth(0.2, 1.2, u) * smooth(1.2, 2.0, z) * (1 - smooth(5.0, 5.4, u)) * smooth(5.7, 4.9, z)     # not the spine
+        if w > 0.001:
+            group.add([v.index], w, "REPLACE")
+    (along, high, wide), (ahead, up, out) = sit.MUSCLE, sit.MUSCLE_AT
+    for name, side in (("br", 1), ("bl", -1)):
+        me = bpy.data.meshes.new(f"Haunch.{name}")
+        bm = bmesh.new()
+        bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=SM)
+        bm.to_mesh(me)
+        bm.free()
+        ob = bpy.data.objects.new(me.name, me)
+        bpy.context.scene.collection.objects.link(ob)
+        ob.hide_render = True
+        ob.rotation_mode = "XYZ"
+        for f, J in frames:
+            d = smooth(0.0, sit.GROWN, sit.state(f - CLIP_AT)["down"])
+            hip, knee = J[f"{name}_hip"], J[f"{name}_knee"]
+            way = knee - hip
+            tilt = min(math.atan2(way.z, -way.x), math.radians(sit.MUSCLE_TILT))
+            ob.location = hip + Vector((-math.cos(tilt), 0, math.sin(tilt))) * way.length / 2 + Vector((-ahead, 0, up)) * SM * d
+            ob.location.y = -side * out * SM
+            ob.rotation_euler = (0, tilt, 0)
+            ob.scale = [max(0.01, s * d) for s in (along, wide, high)]
+            for what in ("location", "rotation_euler", "scale"):
+                ob.keyframe_insert(what, frame=f)
+        mod = cat.modifiers.new(ob.name, "SHRINKWRAP")
+        mod.target, mod.vertex_group, mod.wrap_method, mod.wrap_mode = ob, group.name, "NEAREST_SURFACEPOINT", "OUTSIDE"
+    mod = cat.modifiers.new("Settle", "SMOOTH")                                       # and its edge runs softly into the flank
+    mod.vertex_group, mod.iterations = group.name, sit.SETTLE
+    for f, _ in frames:
+        mod.factor = 0.5 * smooth(0.0, sit.GROWN, sit.state(f - CLIP_AT)["down"])
+        mod.keyframe_insert("factor", frame=f)
+
+
 def tail_turns(f):
     """How each tail bone is turned in frame f of the sit. STRETCH_TO would twist them once the tail bends all the way round."""
     J = joints_at(f)
@@ -1729,7 +1820,8 @@ def drive_rig(rig, frames):
         t = f - CLIP_AT if CLIP and f >= CLIP_AT else None
         trunk = gait.body(2 * math.pi * (max(0, f - 1) % WALK) / STRIDE_FRAMES, 1.0 if t is None else CLIP.STOP.pace(t))
         a, b = trunk["roll_back"], trunk["roll_front"]
-        for name, roll in dict(hips=a, loin=0.6 * a + 0.4 * b, chest=b, spine_front=b).items():
+        curious = CLIP.tilt(t) if t is not None else 0.0
+        for name, roll in dict(hips=a, loin=0.6 * a + 0.4 * b, chest=b, spine_front=b, neck=TILT[0] * curious, head=TILT[1] * curious).items():
             pb = rig.pose.bones[name]
             pb.rotation_mode = "XYZ"
             pb.rotation_euler = (0, roll * (f > 0), 0)
@@ -1834,7 +1926,7 @@ def glint(sc, cam):
     """A light that only the corneas see: the bright spot that makes eyes look alive. It hangs above the camera and moves
     with it."""
     ld = bpy.data.lights.new("Glint", "AREA")
-    ld.shape, ld.size, ld.energy, ld.use_shadow = "DISK", 0.28, 18, False
+    ld.shape, ld.size, ld.size_y, ld.energy, ld.use_shadow = "RECTANGLE", 0.34, 0.42, 30, False
     lo = bpy.data.objects.new("Glint", ld)
     sc.collection.objects.link(lo)
     lo.parent, lo.location = cam, (-0.5, 0.27, 0)
@@ -2001,6 +2093,8 @@ def build():
     add_whiskers(cat, rig)
     frames = [(f, joints_at(f)) for f in range(TOTAL + 2)]
     drive_rig(rig, frames)
+    if args.sit:
+        haunches(cat, frames)
     if args.fur:                                      # after the rig: hair grows on the cat as posed in frame 0
         add_fur(cat, sockets.union(*lids.values()))
     setup_scene(cat)
@@ -2157,7 +2251,8 @@ def twins():
     seen, same = {}, {}
     for f in range(1, LAST + 1):
         J = joints_at(f)
-        look = (tuple(round(v, 6) for j in sorted(J) for v in J[j]), eye_state(f), tuple(flicks(f)))
+        look = (tuple(round(v, 6) for j in sorted(J) for v in J[j]), eye_state(f), tuple(flicks(f)),
+                CLIP.tilt(f - CLIP_AT) if CLIP and f >= CLIP_AT else 0.0)
         if seen.setdefault(look, f) != f:
             same[f] = seen[look]
     return same

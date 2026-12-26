@@ -11,16 +11,16 @@ The script takes a plain sculpted cat and adds:
 - a face with more shape: whisker pads, cheeks, a pink nose and a calm mouth
 - a skeleton and a calm four-beat walk in its own footprints: each back paw lands in the print the front paw has just left,
   the hips swing over the leg that carries them, and the shoulder blades rise and fall
-- a pause: it slows down, stands, looks at you with a slow blink, and walks on
-- a sit: it steps up with its hind feet, sits down, wraps its tail around itself, treads and pats with its front paws, looks
-  at you, and gets up again
+- a pause: it slows down, stands, looks at you with a tilted head and a slow blink, and walks on
+- a sit: it sits back over its planted hind feet while the front paws walk back after it, wraps its tail around itself, treads
+  and pats with its front paws, looks at you with its head tilted, and gets up again
 - a tail with moods: it ripples with each step, twitches with the ear, curls into a question mark for you, and taps
   its tip while the cat sits
 - 27,000 particle hairs with 20 children each, combed by body region and very short on the face
 - living eyes: they dart to a new spot before the head follows, the pupils widen when something catches its interest, and
   furry lids close over them in quick blinks and slow, friendly ones
 - whiskers, and an ear flick now and then
-- four coats: brown tabby, gray, gray tabby and ginger
+- four coats: brown tabby with turquoise eyes, gray and ginger with gold ones, and gray tabby with green ones
 
 It makes four videos of each cat, each with a transparent background and with a green screen:
 
@@ -138,12 +138,12 @@ They go after the `--`:
 - `gait.py` is the walk: where each paw is at any moment, how it rolls over its toes, and how the body swings. The length of
   the stride follows from the footprints.
 - `pause.py` plans the stop: the footprints of the last and first steps, the body's speed, the look and the blink.
-- `sit.py` plans the sit: the steps on the spot, when each part of the body goes down and comes up, and the pose itself,
+- `sit.py` plans the sit: how the body moves back over the hind feet, the steps of the front paws, when each part of the body goes down and comes up, and the pose itself,
   which was set against photos of real cats sitting.
 - `eyes.py` decides where the cat looks, how wide its pupils are, and how the lids move.
 - `tail.py` is the tail: how it is carried, and what it does when.
 - `rig_model.py` reshapes the cat, finds the matching joints on the mesh, drives them with that walk, and adds the fur, eyes
-  and lights. `COATS` holds the colours. `LONGER`, `RISE`, `SLIM`, `NECK` and `HEAD` set its build, `RELIEF` and `LIP` shape the face.
+  and lights. `COATS` holds the colours, `IRISES` and `EYES` those of the eyes. `LONGER`, `RISE`, `SLIM`, `NECK` and `HEAD` set its build, `RELIEF` and `LIP` shape the face.
 - `render_ui.pyw` is the window that starts and follows the renders.
 
 Blender grows the hair on the first frame it renders. The script therefore always starts with a tiny throwaway picture of

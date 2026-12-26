@@ -10,7 +10,7 @@ DART = 3                                        # frames an eye takes to jump to
 REACH = 9.0, 6.0                                # how far the eyes turn in the head, sideways and up or down
 # The walk loop's darts: (frame of the loop, then how far beside and above the way the head is about to turn)
 LOOKS = [(9, 2, 0), (34, 0, -5), (52, -2, 1), (79, 3, -2)]
-PUPIL, WIDE = 0.20, 0.34                        # half-width of the slit, against the iris: walking, and looking at the viewer
+PUPIL, WIDE = 0.14, 0.25                        # half-width of the slit, against the iris: walking, and looking at the viewer
 # How far a lid is closed between blinks, 0..1: (upper, lower)
 CALM = 0.12, 0.04                               # relaxed: the upper lid hangs a little
 ALERT = 0.0, 0.0                                # wide open, as it notices the viewer

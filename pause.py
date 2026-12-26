@@ -10,6 +10,7 @@ from gait import LAND, LEAVE, SPEED, STRIDE, SWING, TRACK
 
 STAND = 0.8                                     # standing, the paws are further apart than when it walks (gait.TRACK)
 GLANCE = (98, 126, 186, 214)                    # the head turns to the viewer, stays, and turns back
+TILT = (126, 140, 168, 186)                     # it tilts to one side for a while
 BLINKS = [(134, 16, 8, 28), (215, 3, 1, 6)]     # a slow blink for you, a quick one as it looks away: first frame,
                                                 # then frames to close, rest and reopen
 LOOKS = [(60, 0, -4), (92, 0, 0), (130, 0, 0), (181, 0, 0), (216, 0, 0)]       # its eyes dart to you before the head turns, and away again
@@ -30,25 +31,32 @@ def eased(a, b, t):
 class Stop:
     """A stretch of whole strides in which the cat comes to a stop and later walks on."""
 
-    def __init__(self, length, stop, start, last_step, first_step, stand, extra={}):
+    def __init__(self, length, stop, start, last_step, first_step, stand, extra={}, back=lambda t: 0.0, go=None):
         self.length = length
-        self.stop, self.start = stop, start             # the body slows down from full speed to standing, and speeds up again
+        self.stop, self.start = stop, start             # the picture slows down from full speed to standing, and speeds up again
+        self.back, self.go = back, go or start          # the body does the same, but it can also move back in the picture, and set
+                                                        # off again sooner to make up for that (the sit)
         self.last, self.first = last_step, first_step   # no walking step begins in between (first_step: one per leg)
         self.stand = stand                              # where the paws stand, ahead of or behind the middle of their step
         self.extra = extra                              # steps on the spot: leg -> [(lift-off, landing, place, from the middle, size)]
         self.steps = {leg: self.footprints(leg) for leg in gait.OFFSETS}
 
     def pace(self, t):
-        """The body's speed: 1 walking, 0 standing. play.html moves the picture by the same numbers."""
-        return 1 - ease(*self.stop, t) + ease(*self.start, t)
+        """How much the cat walks: 1 walking, 0 standing."""
+        return 1 - ease(*self.stop, t) + ease(*self.go, t)
 
     def travel(self, t):
+        """How far the picture has moved. play.html works it out from the same numbers."""
         return SPEED * (t - eased(*self.stop, t) + eased(*self.start, t))
+
+    def body(self, t):
+        """How far the body has come."""
+        return self.travel(t) - self.back(t)
 
     def footprints(self, leg):
         """One leg's steps as (lift-off, landing, from, to, size): times, and places on the floor as (measured under the leg's
         standing place, distance from the middle line). Short steps stay low."""
-        k, here = gait.kind(leg), self.travel(self.stop[1])
+        k, here = gait.kind(leg), self.body(self.stop[1])
         lifts = [(i - gait.OFFSETS[leg]) * STRIDE for i in range(-2, self.length // STRIDE + 3)]
         lifts = [t for t in lifts if not self.last < t < self.first[leg]]
         steps, place = [], None
@@ -58,11 +66,11 @@ class Stop:
             if rests:                                                               # the last step before standing
                 to, wide = here + self.stand[leg], STAND
             elif land < self.last + STRIDE:                                         # slowing down: under the body half-way through
-                to = sum(self.travel(land + (after - land) * n / 20) for n in range(21)) / 21 + (LAND[k] + LEAVE[k]) / 2
+                to = sum(self.body(land + (after - land) * n / 20) for n in range(21)) / 21 + (LAND[k] + LEAVE[k]) / 2
                 if t < 0:                                                           # already under way when the stop begins
-                    to = self.travel(land) + LAND[k]
+                    to = self.body(land) + LAND[k]
             else:                                                                   # starting: a full stride behind when it lifts
-                to = self.travel(after) + LEAVE[k]
+                to = self.body(after) + LEAVE[k]
             steps.append((t, land, place, (to, wide), min(1.0, max(0.0, to - (place or (-9,))[0]) / gait.LENGTH) ** 0.5))
             place = to, wide
             for t, land, to, wide, size in self.extra.get(leg, ()) if rests else ():
@@ -76,13 +84,13 @@ class Stop:
         for leg, steps in self.steps.items():
             lift, land, start, to, size = [s for s in steps if s[0] <= t][-1]
             if t >= land:
-                ahead = to[0] - self.travel(t)
+                ahead = to[0] - self.body(t)
                 out[leg] = dict(ahead=ahead, s=None, size=1.0, left=ahead, wide=to[1])
             else:
                 s = (t - lift) / (land - lift)
                 there = gait.carry(s)
-                out[leg] = dict(ahead=start[0] + (to[0] - start[0]) * there - self.travel(t), s=s, size=size,
-                                left=start[0] - self.travel(lift), wide=start[1] + (to[1] - start[1]) * there)
+                out[leg] = dict(ahead=start[0] + (to[0] - start[0]) * there - self.body(t), s=s, size=size,
+                                left=start[0] - self.body(lift), wide=start[1] + (to[1] - start[1]) * there)
         return out
 
 
@@ -94,3 +102,8 @@ STOP = Stop(6 * STRIDE,                         # 10.4 s: three loops of two str
 def glance(t):
     """How far the head has turned to the viewer, 0..1."""
     return ease(*GLANCE[:2], t) - ease(*GLANCE[2:], t)
+
+
+def tilt(t):
+    """How far the head is tilted, 0 to 1 toward its far side."""
+    return ease(*TILT[:2], t) - ease(*TILT[2:], t)
