@@ -428,8 +428,10 @@ def pose_joints(phase, t=None, straight=False):
         Mj, E2 = ik2(R, E, thigh, length(sub(r_end, r_mid)), pole)
         if now and kind == "hind":                            # hip on the heel: no triangle left, so the thigh is guided
             near = 1 - smooth(0.7, 1.9, length(sub(E, R)))
-            a = math.atan2(-(Mj[1] - R[1]), -(Mj[0] - R[0]))
-            a += (math.radians(sit.THIGH) - a) * near
+            a, most = math.atan2(-(Mj[1] - R[1]), -(Mj[0] - R[0])), math.radians(between(sit.THIGH, d))
+            soft = (a + most - math.hypot(a - most, math.radians(16))) / 2       # the smaller of the two, the corner rounded
+            a += (soft - a) * smooth(0.0, 0.1, d)
+            a += (most - a) * near
             Mj, E2 = add(R, (-math.cos(a), -math.sin(a)), thigh), E
         pts = {root: R, mid_j: Mj, end_j: E2, "ankle": A, "toe": T}
         if top:
@@ -1753,9 +1755,8 @@ def smooth_creases(cat):
 
 
 def haunches(cat, frames):
-    """The folded hind legs: under the skin of each a muscle, an ellipsoid, grows as the cat sits down and pushes the skin out
-    into a round haunch. While the cat walks it is a speck deep inside, so nothing changes."""
-    import bmesh
+    """The folded hind legs: under the skin of each a muscle, an ellipsoid, grows as the cat sits down and swells the skin
+    into a round haunch (see bulge). While the cat walks it is a speck deep inside, so nothing changes."""
     group = cat.vertex_groups.new(name="haunch")
     for v in cat.data.vertices:
         u, z = v.co.x / SM, v.co.z / SM
@@ -1764,14 +1765,8 @@ def haunches(cat, frames):
             group.add([v.index], w, "REPLACE")
     (along, high, wide), (ahead, up, out) = sit.MUSCLE, sit.MUSCLE_AT
     for name, side in (("br", 1), ("bl", -1)):
-        me = bpy.data.meshes.new(f"Haunch.{name}")
-        bm = bmesh.new()
-        bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=SM)
-        bm.to_mesh(me)
-        bm.free()
-        ob = bpy.data.objects.new(me.name, me)
+        ob = bpy.data.objects.new(f"Haunch.{name}", None)
         bpy.context.scene.collection.objects.link(ob)
-        ob.hide_render = True
         ob.rotation_mode = "XYZ"
         for f, J in frames:
             d = smooth(0.0, sit.GROWN, sit.state(f - CLIP_AT)["down"])
@@ -1781,16 +1776,59 @@ def haunches(cat, frames):
             ob.location = hip + Vector((-math.cos(tilt), 0, math.sin(tilt))) * way.length / 2 + Vector((-ahead, 0, up)) * SM * d
             ob.location.y = -side * out * SM
             ob.rotation_euler = (0, tilt, 0)
-            ob.scale = [max(0.01, s * d) for s in (along, wide, high)]
+            ob.scale = [SM * max(0.01, s * d) for s in (along, wide, high)]
             for what in ("location", "rotation_euler", "scale"):
                 ob.keyframe_insert(what, frame=f)
-        mod = cat.modifiers.new(ob.name, "SHRINKWRAP")
-        mod.target, mod.vertex_group, mod.wrap_method, mod.wrap_mode = ob, group.name, "NEAREST_SURFACEPOINT", "OUTSIDE"
-    mod = cat.modifiers.new("Settle", "SMOOTH")                                       # and its edge runs softly into the flank
+        mod = cat.modifiers.new(ob.name, "NODES")
+        mod.node_group = bulge(ob, group.name)
+    mod = cat.modifiers.new("Settle", "SMOOTH")                                       # irons the folds
     mod.vertex_group, mod.iterations = group.name, sit.SETTLE
     for f, _ in frames:
-        mod.factor = 0.5 * smooth(0.0, sit.GROWN, sit.state(f - CLIP_AT)["down"])
+        d = sit.state(f - CLIP_AT)["down"]
+        mod.factor = 0.5 * smooth(0.0, sit.GROWN, d) * (1 - 0.75 * smooth(0.75, 1.0, d))      # less once it sits: round again
         mod.keyframe_insert("factor", frame=f)
+
+
+def bulge(ob, group):
+    """Geometry nodes that swell the skin over an ellipsoid, the unit ball in the space of ob, without an edge. The distance r
+    from its middle becomes max(r, 1), with the corner at 1 rounded over sit.BLEND to either side; beyond that nothing moves."""
+    nt = bpy.data.node_groups.new(ob.name, "GeometryNodeTree")
+    nt.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+
+    def node(kind, *inputs, **options):
+        n = nt.nodes.new(kind)
+        for k, v in options.items():
+            setattr(n, k, v)
+        for at, v in enumerate(inputs):
+            if isinstance(v, bpy.types.NodeSocket):
+                nt.links.new(v, n.inputs[at])
+            elif v is not None:
+                n.inputs[at].default_value = v
+        return n
+
+    def calc(operation, *inputs):
+        return node("ShaderNodeMath", *inputs, operation=operation).outputs[0]
+    skin, where = node("NodeGroupInput").outputs[0], node("GeometryNodeInputPosition").outputs[0]
+    info = node("GeometryNodeObjectInfo", transform_space="RELATIVE")
+    info.inputs["Object"].default_value = ob
+    place = info.outputs["Transform"]
+    at = node("FunctionNodeTransformPoint", where, node("FunctionNodeInvertMatrix", place).outputs[0]).outputs[0]
+    r = calc("MAXIMUM", next(o for o in node("ShaderNodeVectorMath", at, operation="LENGTH").outputs if o.name == "Value"), 0.05)
+    h = calc("MAXIMUM", calc("SUBTRACT", 1.0, calc("DIVIDE", calc("ABSOLUTE", calc("SUBTRACT", r, 1.0)), sit.BLEND)), 0.0)
+    deep = calc("ADD", calc("MULTIPLY", calc("MINIMUM", calc("SUBTRACT", r, 1.0), 0.0), sit.DEEP), calc("MAXIMUM", r, 1.0))
+    new = calc("ADD", deep, calc("MULTIPLY", calc("MULTIPLY", h, h), sit.BLEND / 4))
+    out = node("ShaderNodeVectorMath", at, operation="SCALE")
+    nt.links.new(calc("DIVIDE", new, r), out.inputs["Scale"])
+    goal = node("FunctionNodeTransformPoint", out.outputs[0], place).outputs[0]
+    share = node("GeometryNodeInputNamedAttribute", group, data_type="FLOAT").outputs[0]
+    mix = node("ShaderNodeMix", data_type="VECTOR")
+    a, b = [i for i in mix.inputs if i.name in "AB" and i.type == "VECTOR"]
+    nt.links.new(share, mix.inputs[0]); nt.links.new(where, a); nt.links.new(goal, b)
+    moved = node("GeometryNodeSetPosition", skin)
+    nt.links.new(next(o for o in mix.outputs if o.type == "VECTOR"), moved.inputs["Position"])
+    node("NodeGroupOutput", moved.outputs[0])
+    return nt
 
 
 def tail_turns(f):
