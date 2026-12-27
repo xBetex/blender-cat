@@ -48,10 +48,14 @@ It makes four videos of each cat, each with a transparent background and with a 
 ## Make the videos
 
 **On Windows**, double-click `render_ui.pyw`. Choose a cat, then ask for a video, a quick preview of it (a few minutes, half
-size) or four test pictures (about a minute). **For the stream** makes smaller videos, which is enough for a cat that walks
-across a 1280x720 stream and takes a third less time. One thing renders at a time and the rest waits in line. The window shows the
-progress, the time left and the newest frame, and can stop, continue and play. **Free up space** deletes the single frames of
-finished videos (some 200 MB each), after asking, and leaves those a render can still use. The window needs
+size) or four test pictures (about a minute). **Render all six** asks for everything the cat has, with all three cameras, and
+leaves out what is up to date (✓). **For the stream** makes smaller videos, which is enough for a cat that walks across a
+1280x720 stream and takes a third less time.
+
+One thing renders at a time and the rest waits in line. The window shows when the line will be done, and its list lets you take
+out a video, a whole cat or everything, or give all that waits the same quality and size. It also shows the progress and the
+newest frame, and can stop, continue and play. **Free up space** deletes the single frames of finished videos (60 to 320 MB
+each), after asking, and leaves those a render can still use. The window needs
 [Python 3](https://www.python.org/downloads/); `pip install pillow` is optional and makes the pictures smoother.
 
 **Or from a terminal** in this folder:

@@ -12,7 +12,7 @@ How the walk is transferred:
   * The skeleton sits on the mesh's own joints, found by slicing the mesh (FORE, HIND, SPINE, TAIL).
   * Paws go where gait.py puts them: each back paw into the print of the front paw on its side.
   * The thigh follows one smooth curve; the shin and the foot are solved to reach the paw with the mesh's own bone
-    lengths, so no bone stretches. The front legs hang from shoulders that glide along the ribs.
+    lengths, so no bone stretches while it walks. The front legs hang from shoulders that glide along the ribs.
   * Body: it sways over the leg that carries it, and the rump turns with the back legs.
   * Tail: its own curve and moods (tail.py), laid along the mesh tail's bone lengths.
   * Head: steadied against the body's motion.
@@ -170,7 +170,7 @@ if QUICK:
     SHOT, VIDEO = f"{SHOT}_{QUICK}", f"{VIDEO}_{QUICK}"
 # What the frames look like. Frames made with another look are never mixed into a video. Raise the version when a change to
 # the cat would show next to the videos made before it.
-LOOK = dict(version=4, coat=args.coat, res=list(args.res), samples=args.samples, clean=args.clean, fur=args.fur, hairs=args.hairs,
+LOOK = dict(version=5, coat=args.coat, res=list(args.res), samples=args.samples, clean=args.clean, fur=args.fur, hairs=args.hairs,
             cam=args.cam, **(dict(orbit=args.orbit) if args.cinematic else {}))
 if max(args.stills, default=0) > TOTAL:
     stop(f"--stills: this video has frames 1 to {TOTAL}")
@@ -236,8 +236,8 @@ SPINE = dict(pelvis=(3.3, 5.1), hips=(1.6, 4.9), chest=(-1.2, 4.9), neck=(-2.0, 
              headj=(-3.25, 6.95), nose=(-4.85, 6.9))
 SOLE = dict(fore=((-2.88, 0.0), (-2.6, 0.0), (-2.3, 0.02)),        # the pads' ground line, toe to heel
             hind=((2.43, 0.0), (2.75, 0.0), (3.05, 0.02)))
-TAIL = [(3.7, 5.35), (4.1, 5.22), (4.6, 5.17), (5.1, 5.07), (5.6, 4.93), (6.1, 4.84), (6.6, 4.87),
-        (7.1, 4.76), (7.6, 4.73), (8.1, 4.71), (8.65, 4.68)]
+TAIL = [(3.7, 5.42), (4.15, 5.27), (4.65, 5.114), (5.15, 4.991), (5.65, 4.907), (6.15, 4.847), (6.65, 4.799),      # its middle,
+        (7.15, 4.77), (7.65, 4.742), (8.15, 4.714), (8.7, 4.685)]             # exactly: a point beside it bends the tail at a corner
 EAR = dict(base=(-3.3, 7.72, 0.72), tip=(-3.28, 8.5, 1.1))
 PIVOT = (0.2, 4.9)
 FORE, HIND = ({k: reshape(*p) for k, p in leg.items()} for leg in (FORE, HIND))
@@ -375,7 +375,7 @@ def pose_joints(phase, t=None, straight=False):
     J["nose"] = (add(headj, rot(sub(uv(SPINE["nose"]), uv(SPINE["headj"])), nod - 0.24 + 0.07 * glance)), 0.42 * side)
     if glance:                                                 # turn to the viewer: the neck first, the head the rest
         def turned(base, tip, angle):
-            (u0, v0), x0 = base
+            (u0, _), x0 = base
             (u1, v1), x1 = tip
             du, dx = u1 - u0, x1 - x0
             return (u0 + du * math.cos(angle) + dx * math.sin(angle), v1), x0 - du * math.sin(angle) + dx * math.cos(angle)
@@ -657,7 +657,6 @@ def tune_coat(cat, lids):
     for v in me.vertices:
         skin.insert(v.co, v.index)
     skin.balance()
-    hollow = ear_inside(cat)
     tune = []
     was = me.attributes["sculpted"].data
     for v in me.vertices:
@@ -1464,7 +1463,7 @@ def add_lids(cat, rig, lids):
                     uvs.append(skin_uv(c, (d + away * math.radians(LID_SKIN[0] + LID_SKIN[1] * min(r, ROWS) / ROWS)).normalized()))
             light = texture_light(uvs)                          # the lid itself in one usual tone, without stripes
             order = sorted(range(len(uvs)), key=light.__getitem__)
-            plain = uvs[order[int(len(uvs) * 0.85)]]
+            plain = uvs[order[int(len(uvs) * LID_TONE)]]
             uvl = me.uv_layers.new(name=me0.uv_layers.active.name)
             for lp in me.loops:
                 uvl.data[lp.index].uv = plain
@@ -1533,15 +1532,15 @@ def lid_fur(rig, c, grids, uvs, rows, cols, mix, u, side, away, uv_name):
     rnd = random.Random(5 * u + side)
     W = cols + 1
     light = texture_light(uvs)
-    usual = sorted(light)[int(len(light) * 0.85)]
+    usual = sorted(light)[int(len(light) * LID_TONE)]
 
     def coat(r, j):                             # a tabby stripe right on the lid would look like a black eye: pick near by
-        near = [min(rows, max(0, r + rnd.randint(-5, 5))) * W + min(cols, max(0, j + rnd.randint(-6, 6))) for _ in range(7)]
+        near = [min(rows, max(0, r + rnd.randint(-5, 5))) * W + min(cols, max(0, j + rnd.randint(-6, 6))) for _ in range(LID_CHOICE)]
         return uvs[min(near, key=lambda i: abs(light[i] - usual))]
     strands = []
     for _ in range(LID_HAIRS[u]):
         r, j = rnd.uniform(0.2, rows - 1.2), rnd.uniform(0.3, cols - 0.3)
-        strands.append((r, j, rnd.uniform(0.75, 1.25), rnd.gauss(0, 0.22), rnd.uniform(0.82, 1.14)))
+        strands.append((r, j, rnd.uniform(0.7, 1.3), rnd.gauss(0, 0.3 if u > 0 else 0.2), min(1.5, max(0.5, rnd.gauss(1, LID_STREAKS)))))
     hue = [coat(round(r), round(j)) for r, j, *_ in strands]
     steps = []
     for k, grid in enumerate(grids):
@@ -1555,7 +1554,7 @@ def lid_fur(rig, c, grids, uvs, rows, cols, mix, u, side, away, uv_name):
             t = (t - n * t.dot(n)).normalized()
             t = Quaternion(n, stray) @ t
             across = t.cross(n)
-            L, half = 0.14 * SM * long, 0.0042 * SM
+            L, half = LID_FUR[u] * SM * long * (0.6 + 0.4 * k / (len(grids) - 1)), LID_STRAND * SM      # open, none hangs over the eye
             for s, w in ((0.0, 1.0), (0.45, 0.8)):
                 q = p + t * (L * s) + n * (L * 0.42 * (s - 0.45 * s * s))
                 vs += [q - across * (half * w), q + across * (half * w)]
@@ -1565,7 +1564,8 @@ def lid_fur(rig, c, grids, uvs, rows, cols, mix, u, side, away, uv_name):
     for i, (*_, bright) in enumerate(strands):
         q = 5 * i
         fs += [(q, q + 1, q + 3, q + 2), (q + 2, q + 3, q + 4)]
-        tone += [0.85 * bright] * 2 + [1.15 * bright] * 2 + [1.4 * bright]
+        root, middle, tip = (k * bright for k in LID_SHADE[u])
+        tone += [root] * 2 + [middle] * 2 + [tip]
     me = bpy.data.meshes.new("LidFur")
     me.from_pydata(steps[-1], [], fs)
     uvl = me.uv_layers.new(name=uv_name)
@@ -1591,7 +1591,11 @@ def lid_fur(rig, c, grids, uvs, rows, cols, mix, u, side, away, uv_name):
 
 
 LID_ARCH = 0.45                                 # how much the middle of a closing lid lags behind its corners
-LID_HAIRS = {1: 1500, -1: 700}                   # strands on an upper and a lower eyelid
+LID_HAIRS = {1: 3000, -1: 1500}                 # strands on an upper and a lower eyelid,
+LID_FUR, LID_STRAND = {1: 0.2, -1: 0.13}, 0.0034        # how long: the upper ones reach over the eye's rim into the brow; half their width
+LID_SHADE = {1: (0.65, 1.1, 1.4), -1: (1.05, 1.5, 1.8)}         # their brightness at the root, half-way and at the tip
+LID_TONE = 0.72             # the lids' colour: brighter than this share of the coat around the eye, so they don't look like black eyes
+LID_CHOICE, LID_STREAKS = 3, 0.2                # each strand takes the best of a few places near by, and varies in brightness
 LID_SKIN = (9.0, 20.0)      # the strip of skin beyond the edge (degrees: from, width) that lends the lids its coat
 
 # (x, z) root on the muzzle or brow seen from the front, length mm, direction (back, up, out)
@@ -1737,6 +1741,35 @@ def skin(cat, J0, up=40.0):
         if w:
             chest.add([v.index], w * k, "REPLACE")
             loin.add([v.index], w * (1 - k), "REPLACE")
+    smooth_tail(cat, J0)
+
+
+def smooth_tail(cat, J0):
+    """Bone heat gives each piece of the tail almost to one bone, so it would bend at corners. Here three neighbours share
+    every place, blending like a quadratic spline, and it bends like a hose. What the body holds at the root stays its own."""
+    n = len(TAIL) - 1
+    bones = {cat.vertex_groups[f"tail_{i}"].index: i for i in range(n)}
+    groups, points = {i: cat.vertex_groups[g] for g, i in bones.items()}, [J0[f"tail{i}"] for i in range(n + 1)]
+
+    def place(co):                                              # the nearest place on the tail's line, in bones from its root
+        found = []
+        for i, (a, b) in enumerate(zip(points, points[1:])):
+            t = max(0.0, min(1.0, (co - a).dot(b - a) / (b - a).length_squared))
+            found.append(((co - a.lerp(b, t)).length, i + t))
+        return min(found)[1]
+    for v in cat.data.vertices:
+        share = sum(g.weight for g in v.groups if g.group in bones)
+        if share < 1e-4:
+            continue
+        at, new = place(v.co), dict.fromkeys(range(n), 0.0)
+        for i in range(-1, n + 1):
+            x = abs(at - i - 0.5)
+            new[max(0, min(n - 1, i))] += 0.75 - x * x if x < 0.5 else 0.5 * max(0.0, 1.5 - x) ** 2
+        for i, w in new.items():
+            if w > 0:
+                groups[i].add([v.index], w * share, "REPLACE")
+            else:
+                groups[i].remove([v.index])
 
 
 def smooth_creases(cat):

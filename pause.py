@@ -96,7 +96,7 @@ class Stop:
 
 STOP = Stop(6 * STRIDE,                         # 10.4 s: three loops of two strides
             stop=(8, 76), start=(218, 286), last_step=52, first_step=dict.fromkeys(gait.OFFSETS, 216),
-            stand=dict(FR=0.31, FL=-0.19, BR=-0.22, BL=0.27))
+            stand=dict(FR=0.6, FL=-0.9, BR=-0.22, BL=0.27))                     # the front paws well apart: both legs show
 
 
 def glance(t):

@@ -20,7 +20,7 @@ import subprocess
 import time
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import font, messagebox, ttk
 
 try:
     from PIL import Image, ImageTk
@@ -55,7 +55,7 @@ VIDEOS = [                                          # poses: how many frames Ble
 VIDEO = {v["key"]: v for v in VIDEOS}
 ROUND_FRAMES = 416                                  # the camera that goes round and back takes longer
 WALKS, SHARED = ("loop", "pause", "sit"), 91        # these begin with the same walk, and take so many frames of it from each other
-SECONDS = dict(stream=dict(fast=3.3, fine=4.6), full=dict(fast=5.4, fine=9.7))     # a frame, until this computer has shown its own speed
+SECONDS = dict(stream=dict(fast=3.3, fine=5.5), full=dict(fast=5.4, fine=9.7))     # a frame, until this computer has shown its own speed
 ENCODE_SECONDS = 60
 LIVE = ("building", "rendering", "encoding")
 RIG = os.path.join(HERE, "rig_model.py")
@@ -361,7 +361,7 @@ class Card(Box):
             row = tk.Frame(self, bg=CARD)
             row.grid(row=3, column=1, sticky="w", pady=(z(5), 0))
             app.label(row, "Camera", 9, SOFT).pack(side="left", padx=(0, z(8)))
-            app.chips(row, ORBITS, app.orbit, 9)
+            self.cameras = app.chips(row, ORBITS, app.orbit, 9)
             app.button(row, "Render all 3", lambda: app.ask_all(cameras=True), size=9)
         row = tk.Frame(self, bg=CARD)
         row.grid(row=4, column=1, sticky="w", pady=(z(6), z(10)))
@@ -509,8 +509,8 @@ class App:
         top = tk.Frame(root, bg=BG)
         top.pack(fill="x", padx=z(14), pady=(z(10), 0))
         self.label(top, "Cat", 10, SOFT).pack(side="left", padx=(0, z(8)))
-        self.chips(top, CATS, self.cat, 10)
-        self.all = self.button(top, "Render all four", self.ask_all, side="right")
+        self.cats = self.chips(top, CATS, self.cat, 10)
+        self.button(top, "Render all six", self.ask_all, side="right")
         row = tk.Frame(root, bg=BG)
         row.pack(fill="x", padx=z(14), pady=(z(6), 0))
         self.label(row, "Quality", 10, SOFT).pack(side="left", padx=(0, z(8)))
@@ -519,7 +519,7 @@ class App:
         self.chips(row, {k: f"{name}  {PICTURE[k][0][0]}×{PICTURE[k][0][1]}" for k, name in SIZE.items()}, self.size, 10)
         self.strip = tk.Frame(root, bg=BG)                                  # what is being made, and what waits
         self.strip.pack(fill="x", padx=z(14))
-        self.listed = None
+        self.listed, self.unfolded, self.ticks, self.marked = None, False, 0, None
         foot = tk.Frame(root, bg=BG)
         foot.pack(side="bottom", fill="x", padx=z(16), pady=z(8))
         self.free = self.button(foot, "Free up space", self.free_space, side="right", size=9)
@@ -554,7 +554,7 @@ class App:
         for variable in (self.cat, self.clean, self.orbit, self.size):
             variable.trace_add("write", lambda *_: (self.say(""), self.save(), self.tick(again=False)))
         w, h = z(780), min(z(900), root.winfo_screenheight() - z(90))
-        root.minsize(z(680), z(320))
+        root.minsize(z(770), z(320))
         root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{max(0, root.winfo_screenheight() - z(80) - h) // 3}")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.tick()
@@ -574,11 +574,14 @@ class App:
 
     def chips(self, row, names, variable, size):
         """Choose one of a few."""
+        made = {}
         for value, text in names.items():
-            tk.Radiobutton(row, text=text, value=value, variable=variable, indicatoron=False, font=("Segoe UI", size), bg=row["bg"],
-                           fg=INK, selectcolor="#6b5730", activebackground="#4a515d", activeforeground=INK, relief="flat", bd=0,
-                           offrelief="flat", padx=self.z(10), pady=self.z(3), highlightthickness=1, highlightbackground=TROUGH,
-                           highlightcolor=AMBER, cursor="hand2").pack(side="left", padx=(0, self.z(4)))
+            made[value] = tk.Radiobutton(
+                row, text=text, value=value, variable=variable, indicatoron=False, font=("Segoe UI", size), bg=row["bg"], fg=INK,
+                selectcolor="#6b5730", activebackground="#4a515d", activeforeground=INK, relief="flat", bd=0, offrelief="flat",
+                padx=self.z(10), pady=self.z(3), highlightthickness=1, highlightbackground=TROUGH, highlightcolor=AMBER, cursor="hand2")
+            made[value].pack(side="left", padx=(0, self.z(4)))
+        return made
 
     def arrange(self, anew=False):
         """One column of cards, or two in a wide window."""
@@ -665,9 +668,34 @@ class App:
         self.save()
         self.tick(again=False)
 
+    def every(self):
+        """The six videos of a cat, as (card, camera)."""
+        return [(c, "swing") for c in self.cards[:-1]] + [(self.cards[-1], o) for o in ORBITS]
+
+    def drop(self, jobs, ask=False):
+        """Take jobs out of the line."""
+        if ask and not messagebox.askokcancel("Empty the line", f"Take all {len(jobs)} out of the line? What renders now goes on.", parent=self.root):
+            return
+        self.say("")
+        self.queue = [j for j in self.queue if j not in jobs]
+        self.hold = self.hold and bool(self.queue)
+        self.save()
+        self.tick(again=False)
+
+    def odd(self):
+        """The renders in line that would be made in another quality or size than the ones chosen now."""
+        return [j for j in self.queue if j["kind"] == "render" and (j["clean"], j["size"]) != (self.clean.get(), self.size.get())]
+
+    def even(self):
+        """Give them the quality and size chosen now."""
+        for j in self.odd():
+            j.update(clean=self.clean.get(), size=self.size.get())
+        self.save()
+        self.tick(again=False)
+
     def ask_all(self, cameras=False):
-        """Line up the four videos of the chosen cat, or its cinematic with all three cameras. What is up to date is left out."""
-        cat, wanted = CATS[self.cat.get()].lower(), [(self.cards[-1], o) for o in ORBITS] if cameras else [(c, self.orbit.get()) for c in self.cards]
+        """Line up all six videos of the chosen cat, or just the three of its cinematic. What is up to date is left out."""
+        cat, wanted = CATS[self.cat.get()].lower(), self.every()[-3 if cameras else 0:]
         jobs = []
         for c, orbit in wanted:
             s = look(self.cat.get(), c.v, orbit)
@@ -804,13 +832,15 @@ class App:
         self.message = text
 
     def list_queue(self, now):
-        """Two lines under the choices: what is being made, and what waits."""
-        z, shown = self.z, (now and now[0], bool(self.hold), [called(j) for j in self.queue])
+        """Under the choices: what is being made, and what waits. A long line is one row, which unfolds into the whole list."""
+        z, wide = self.z, max(self.z(600), self.root.winfo_width() - self.z(28))
+        shown = now and now[0], bool(self.hold), [tuple(j.values()) for j in self.queue], self.unfolded, wide // 16, bool(self.odd()), \
+            self.clean.get(), self.size.get()
         if shown != self.listed:
             self.listed = shown
             for w in self.strip.winfo_children():
                 w.destroy()
-            self.now = None
+            self.now = self.when = None
             if now:
                 row = tk.Frame(self.strip, bg=BG)
                 row.pack(fill="x", pady=(z(8), 0))
@@ -824,18 +854,76 @@ class App:
                 self.label(row, "Next" if not self.hold else "Waiting", 10, AMBER, bold=True).pack(side="left", padx=(0, z(8)))
                 if self.hold:
                     self.button(row, "Start", self.go, size=9)
-                for j in self.queue[:3]:
-                    self.button(row, called(j) + "  ✕", lambda j=j: self.ask(j), size=9)
                 if len(self.queue) > 3:
-                    self.label(row, f"and {len(self.queue) - 3} more", 9, SOFT).pack(side="left")
+                    self.longer = sum(self.minutes(j, self.queue[:n]) for n, j in enumerate(self.queue))
+                    self.when = self.label(row, "", 10, INK)
+                    self.when.pack(side="left", padx=(0, z(12)))
+                    self.button(row, "Hide the list" if self.unfolded else "Show the list", self.fold, size=9)
+                    self.button(row, "Empty the line", lambda: self.drop(self.queue, ask=True), size=9)
+                else:
+                    for j in self.queue:
+                        self.button(row, called(j) + "  ✕", lambda j=j: self.drop([j]), size=9)
+                if self.odd():
+                    row = tk.Frame(self.strip, bg=BG)
+                    row.pack(fill="x", pady=(z(6), 0))
+                    few = len(self.odd())
+                    self.label(row, f"{few} of them {'has' if few == 1 else 'have'} another quality or size.", 9, SOFT).pack(side="left", padx=(0, z(8)))
+                    self.button(row, f"Make all {CLEAN[self.clean.get()]}, {'×'.join(map(str, PICTURE[self.size.get()][0]))}", self.even, size=9)
+                if self.unfolded and len(self.queue) > 3:
+                    self.list_all(wide)
         if now and self.now:
             self.now.config(text=now[1])
+        if self.when:
+            left = now[2]["left"] if now and now[2] else 0 if not now else None
+            self.when.config(text=f"{len(self.queue)} in line, about {about(self.longer)}" + (
+                "" if self.hold or left is None else f", ready around {clock(time.time() + left + 60 * self.longer)}"))
+
+    def list_all(self, wide):
+        """The whole line: a heading for each run of jobs of one cat in one quality and size, and its videos below."""
+        z, face = self.z, font.Font(root=self.root, font=("Segoe UI", 9))
+        runs = []
+        for j in self.queue:
+            what = j["cat"], j["clean"], j["size"], j["kind"] in QUICK
+            if not runs or runs[-1][0] != what:
+                runs.append((what, []))
+            runs[-1][1].append(j)
+        for (cat, clean, size, quick), jobs in runs:
+            row = tk.Frame(self.strip, bg=BG)
+            row.pack(fill="x", pady=(z(7), 0))
+            self.label(row, CATS[cat], 10, INK, bold=True).pack(side="left")
+            if not quick:
+                self.label(row, f"{CLEAN[clean]}, {'×'.join(map(str, PICTURE[size][0]))}", 9, SOFT).pack(side="left", padx=(z(8), 0))
+            if len(jobs) > 1:
+                self.button(row, f"Remove all {len(jobs)}", lambda jobs=jobs: self.drop(jobs), side="right", size=9)
+            row, used = None, wide
+            for j in jobs:
+                text = (ORBITS[j["orbit"]] if j["key"] == "cinematic" else VIDEO[j["key"]]["name"]) + (
+                    ", " + QUICK[j["kind"]].lower() if quick else "") + "  ✕"
+                need = face.measure(text) + 2 * z(12) + z(6) + 2
+                if used + need > wide:                      # it doesn't fit on this row any more
+                    row, used = tk.Frame(self.strip, bg=BG), 0
+                    row.pack(fill="x", pady=(z(4), 0))
+                self.button(row, text, lambda j=j: self.drop([j]), size=9)
+                used += need
+
+    def fold(self):
+        self.unfolded = not self.unfolded
+        self.tick(again=False)
+
+    def mark(self):
+        """A tick behind every cat and camera whose videos are up to date, in at least the quality and size chosen now."""
+        fits = lambda cat, c, orbit: (lambda s: s["stage"] == "done" and c.fits(s))(look(cat, c.v, orbit))
+        for cat, chip in self.cats.items():
+            chip.config(text=CATS[cat] + (" ✓" if all(fits(cat, *one) for one in self.every()) else ""))
+        for orbit, chip in self.cards[-1].cameras.items():
+            chip.config(text=ORBITS[orbit] + (" ✓" if fits(self.cat.get(), self.cards[-1], orbit) else ""))
 
     def tick(self, again=True):
         try:
             self.refresh()
         finally:                                                            # whatever happens, look again in a second
             if again:
+                self.ticks += 1
                 self.root.after(1000, self.tick)
 
     def refresh(self):
@@ -871,6 +959,9 @@ class App:
         elif self.proc:
             now = called(self.job), "Starting Blender…", None
         self.list_queue(now)
+        if self.ticks % 10 == 0 or self.marked != (self.cat.get(), self.clean.get(), self.size.get(), self.version, bool(now)):
+            self.marked = self.cat.get(), self.clean.get(), self.size.get(), self.version, bool(now)
+            self.mark()
         self.free.config(state="disabled" if now else "normal")
         self.root.title((f"{int(100 * now[2]['ready'] / now[2]['total'])}% " if now and now[2] else "") + (f"{now[0]} · " if now else "") + "Cat render")
         self.note.config(text=self.message or ("You can close this window and the render keeps going. While it is open, it keeps the PC awake "
