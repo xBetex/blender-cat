@@ -49,8 +49,12 @@ It makes four videos of each cat, each with a transparent background and with a 
 
 **On Windows**, double-click `render_ui.pyw`. Choose a cat, then ask for a video, a quick preview of it (a few minutes, half
 size) or four test pictures (about a minute). **Render all six** asks for everything the cat has, with all three cameras, and
-leaves out what is up to date (✓). **For the stream** makes smaller videos, which is enough for a cat that walks across a
+leaves out what is up to date. **For the stream** makes smaller videos, which is enough for a cat that walks across a
 1280x720 stream and takes a third less time.
+
+Each video says whether you have it in the quality and size you chose: **Ready ✓**, or what it lacks, such as **Not in 1280×720**,
+with the size you do have and how long the other takes. Behind each size stands how many of the cat's six videos are ready in it. A larger
+video also counts for the smaller size. Only one of each is kept: a new render replaces it when it is finished.
 
 One thing renders at a time and the rest waits in line. The window shows when the line will be done, and its list lets you take
 out a video, a whole cat or everything, or give all that waits the same quality and size. It also shows the progress and the

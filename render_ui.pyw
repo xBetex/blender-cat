@@ -34,7 +34,7 @@ opt.add_argument("--args", default="")
 opt = opt.parse_args()
 
 BG, CARD, TROUGH, INK, SOFT = "#1f2329", "#292e36", "#3a404a", "#eceef1", "#a3abb6"
-AMBER, GREEN = "#d3a850", "#8fae6b"
+AMBER, GREEN, GOLD = "#d3a850", "#8fae6b", "#6b5730"
 CATS = {"brown": "Brown tabby", "gray": "Gray", "gray-tabby": "Gray tabby", "ginger": "Ginger"}
 CLEAN = {"fast": "Faster", "fine": "Finest"}
 # Walking across a 1280x720 stream the cat's picture is 640x360, so a smaller one does. More samples keep its whiskers clean.
@@ -87,6 +87,27 @@ def modified(path):
         return 0
 
 
+MEASURED = {}
+
+
+def measure(path):
+    """[width, height] of a finished video, from the first bytes of its .webm, or None. The file itself says it best: the note of
+    its render is written anew as soon as the next one starts."""
+    made = modified(path)
+    if MEASURED.get(path, (None,))[0] != made:
+        try:
+            with open(path, "rb") as fh:
+                found = re.search(rb"\xb0\x82(..)\xba\x82(..)", fh.read(4096), re.S)
+        except OSError:
+            found = None
+        MEASURED[path] = made, [int.from_bytes(n, "big") for n in found.groups()] if found else None
+    return MEASURED[path][1]
+
+
+def times(res):
+    return f"{res[0]}×{res[1]}"
+
+
 def version():
     """The number of the cat's present look, and those of the clips' takes (LOOK and TAKE in rig_model.py)."""
     with open(RIG, encoding="utf-8") as fh:
@@ -123,10 +144,11 @@ def look(cat, v, orbit):
     except OSError:
         pass
     st = read(os.path.join(folder(cat), f"progress_{name}.json"))
-    video = modified(os.path.join(folder(cat), shot_file(v, orbit) + "_alpha.webm"))
+    film = os.path.join(folder(cat), shot_file(v, orbit) + "_alpha.webm")
+    video = modified(film)
     total = st.get("total", ROUND_FRAMES if name.endswith("_back") else v["total"])
     s = dict(ready=min(len(frames), total), total=total, left=None, pid=None, video=video, frame=frames[-1][1] if frames else None,
-             reported=st.get("pid"), look=st.get("look") or {})
+             reported=st.get("pid"), look=st.get("look") or {}, have=measure(film))
     unfinished = st.get("stage") not in (None, "done")
     if unfinished and blender_alive(st.get("pid", 0)):
         s.update(stage=st["stage"], pid=st["pid"])
@@ -146,6 +168,12 @@ def look(cat, v, orbit):
 
 def shot_file(v, orbit):
     return shot(v["key"], orbit).replace(v["key"], v["file"], 1)
+
+
+def format_of(s):
+    """What a video was made in, or its frames so far: "1280×720, Finest"."""
+    res = s["stage"] == "done" and s["have"] or s["look"].get("res")
+    return ", ".join(filter(None, [times(res) if res else "", CLEAN.get(s["look"].get("clean"))]))
 
 
 def alike(a, b):
@@ -290,12 +318,13 @@ def says(s):
     """The status line of anything that is being made."""
     if s["stage"] == "building":
         return "Preparing the cat…"
+    made = f"{format_of(s)}.  " if s.get("look") else ""
     if s["stage"] == "encoding":
-        return "All frames are in. Finishing…"
+        return made + "All frames are in. Finishing…"
     if s["left"] is None:
-        return f"Frame {s['ready']} of {s['total']}.  Working out the time left…"
+        return made + f"Frame {s['ready']} of {s['total']}.  Working out the time left…"
     left = "Less than a minute left" if s["left"] < 30 else f"About {about(s['left'] / 60)} left"
-    return f"Frame {s['ready']} of {s['total']}.  {left}, ready at {clock(time.time() + s['left'])}"
+    return made + f"Frame {s['ready']} of {s['total']}.  {left}, ready at {clock(time.time() + s['left'])}"
 
 
 # ---------------------------------------------------------------- parts of the window
@@ -363,6 +392,7 @@ class Card(Box):
         self.add_bar(8).grid(row=1, column=1, sticky="ew", padx=(0, z(16)), pady=z(6))
         self.line = app.label(self, "", 10, SOFT)
         self.line.grid(row=2, column=1, sticky="ew", padx=(0, z(16)))
+        self.line.bind("<Configure>", lambda e: self.line.config(wraplength=e.width))
         if v["key"] == "cinematic":
             row = tk.Frame(self, bg=CARD)
             row.grid(row=3, column=1, sticky="w", pady=(z(5), 0))
@@ -372,6 +402,8 @@ class Card(Box):
         row = tk.Frame(self, bg=CARD)
         row.grid(row=4, column=1, sticky="w", pady=(z(6), z(10)))
         self.main = app.button(row, "", self.act)
+        self.anew = app.button(row, "Start over", self.start_over)          # shown when the frames so far are not what is chosen now
+        app.light(self.anew, True)
         self.quick = {kind: app.button(row, text, lambda kind=kind: app.ask(self.job(kind))) for kind, text in QUICK.items()}
         tk.Frame(row, bg=CARD, width=z(10)).pack(side="left")
         self.play = [app.button(row, text, lambda page=page: app.open_player(page)) for text, page in v["play"]]
@@ -382,10 +414,15 @@ class Card(Box):
         return dict(cat=self.app.cat.get(), key=self.v["key"], kind=kind, clean=old.get("clean", self.app.clean.get()),
                     size=size_of(old) or self.app.size.get(), orbit=orbit or self.app.orbit.get())
 
-    def fits(self, s):
+    def lacks(self, s, size=None):
+        """What this video falls short of: the size, the quality or both that are chosen in this window. Empty if nothing."""
+        res, clean = s["stage"] == "done" and s["have"] or s["look"].get("res") or [0], self.app.clean.get()
+        wanted = PICTURE[size or self.app.size.get()][0]
+        return ", ".join([times(wanted)] * (res[0] < wanted[0]) + [CLEAN[clean]] * (s["look"].get("clean") not in (clean, "fine")))
+
+    def fits(self, s, size=None):
         """Was it made with the cat's present look, and at least the quality and size chosen in this window?"""
-        return current(s["look"], self.v["key"], self.app.version) and s["look"].get("clean") in (self.app.clean.get(), "fine") and \
-            s["look"].get("res", [0])[0] >= PICTURE[self.app.size.get()][0][0]
+        return current(s["look"], self.v["key"], self.app.version) and not self.lacks(s, size)
 
     def kind(self, s=None):
         """What the main button would do."""
@@ -398,33 +435,54 @@ class Card(Box):
         s, app = self.state, self.app
         if app.doing(self.job("render")) and s["reported"] != app.proc.pid:
             s.update(stage="building", ready=0)                             # Blender is still starting up
-        stage, n, total = s["stage"], s["ready"], s["total"]
+        stage, n, total, made = s["stage"], s["ready"], s["total"], format_of(s)
         self.live = stage in LIVE
-        side = app.cards[0].state
+        side, new = app.cards[0].state, current(s["look"], self.v["key"], app.version)
+        lacks, again = self.lacks(s), stage in ("partial", "unmade") and new and self.lacks(s)      # begun in another size or quality
+        good, part = stage == "done" and self.fits(s), n / total
+        takes = lambda: about(app.minutes(self.job("render")))
         if self.live:
             text = says(s)
-        elif stage == "done":
-            text = f"Finished {clock(s['video'])}"
-            if not current(s["look"], self.v["key"], app.version):
-                text += ".  Made before the cat's last change"
-            elif self.v["key"] in ("pause", "sit") and side["stage"] == "done" and not alike(s["look"], side["look"]):
+        elif good:
+            wanted = PICTURE[app.size.get()][0]
+            text = f"{made}" + (f", which covers {times(wanted)} too" if s["have"] and s["have"][0] > wanted[0] else "") + f".  Finished {clock(s['video'])}"
+            if self.v["key"] in ("pause", "sit") and side["stage"] == "done" and not alike(s["look"], side["look"]):
                 text += ".  Doesn't match the side view, which it is joined to"
+        elif stage == "done":
+            text = f"You have it in {made or 'an unknown size'}, from {clock(s['video'])}" + (", made before the cat's last change" if not new else "") + (
+                f".  {lacks if new else 'A new one'} takes about {takes()}")
         elif stage == "partial":
-            text = f"{n} of {total} frames ready" + ("" if self.kind() == "resume" else ", made before the cat's last change")
+            text = f"{n} of {total} frames ready" + (f", but in {made}" if again else f" in {made}" if made else "") + (
+                "" if new else ", made before the cat's last change")
         elif stage == "unmade":
-            text = "All frames are ready, but the videos still need to be made"
+            text = f"All frames are ready{', but' if again else ''}{f' in {made}' if made else ''}. The videos still need to be made"
         else:
-            text = f"Not rendered yet.  About {about(app.minutes(self.job('render')))}"
-        part = 1.0 if stage in ("done", "encoding") else n / total
+            text = f"Not rendered yet.  {times(PICTURE[app.size.get()][0])}, {CLEAN[app.clean.get()]} takes about {takes()}"
+        if stage == "encoding" or good:
+            part = 1.0
+        elif stage == "done":
+            part = 0                                                        # none of its frames are what is chosen now
+        if (self.live or stage in ("partial", "unmade")) and s["have"]:
+            text += f".  Until it's ready you have the {times(s['have'])} one from {clock(s['video'])}"
+        line = next((j for j in app.queue if app.same(self.job("render"), j)), None)
+        if line and line["kind"] == "render":
+            text += f".  In line: {times(PICTURE[line['size']][0])}, {CLEAN[line['clean']]}"
         self.line.config(text=text)
-        self.pct.config(text=f"{int(part * 100)}%")
-        self.draw_bar(part, GREEN if stage == "done" else AMBER)
+        self.pct.config(fg=GREEN if good else AMBER if stage == "done" or again else INK, text="Ready ✓" if good else
+                        "Older look" if stage == "done" and not new else f"Not in {lacks}" if stage == "done" else
+                        "Not rendered" if stage == "none" else f"{int(part * 100)}%" + (f" in {made}" if again else ""))
+        self.draw_bar(part, GREEN if good else AMBER)
         waiting = app.waiting(self.job("render"))
         if self.live:
             self.main.config(text="Stop", state="normal" if s["pid"] or app.proc else "disabled")
         else:
             self.main.config(state="normal", text="Waiting ✕" if waiting else {"resume": "Continue", "encode": "Make videos"}.get(
-                self.kind(), "Render again" if stage == "done" else "Render"))
+                self.kind(), "Render again" if good else "Render"))
+        app.light(self.main, not (self.live or waiting or good or again))
+        if again and not waiting and not self.live:
+            self.anew.pack(side="left", padx=(0, app.z(6)), after=self.main)
+        else:
+            self.anew.pack_forget()
         for kind, b in self.quick.items():
             b.config(text="Waiting ✕" if app.waiting(self.job(kind)) else QUICK[kind],
                      state="disabled" if app.doing(self.job(kind)) else "normal")
@@ -445,8 +503,25 @@ class Card(Box):
             app.stop(self.v["name"], lambda: look(job["cat"], self.v, job["orbit"])["pid"], "The finished frames are kept, and Continue picks up "
                      "from there.")
         elif app.waiting(job) or self.state["stage"] != "done" or messagebox.askokcancel(
-                "Render again", f"Render the {self.v['name'].lower()} of the {CATS[job['cat']].lower()} cat again? It takes about "
-                f"{about(app.minutes(job))}.\n\nThe current video stays in place until the new one is ready.", parent=app.root):
+                "Render", f"Render the {self.v['name'].lower()} of the {CATS[job['cat']].lower()} cat {self.goal(job)}? It takes about "
+                f"{about(app.minutes(job))}.\n\n{self.loss(job)}", parent=app.root):
+            app.ask(job)
+
+    def goal(self, job):
+        return f"in {times(PICTURE[job['size']][0])}, {CLEAN[job['clean']]}"
+
+    def loss(self, job):
+        """Only one video is kept: say what happens to the one there is."""
+        have = self.state["have"]
+        if have and have[0] > PICTURE[job["size"]][0][0]:
+            return f"You already have it in {times(have)}, which is sharper. The new one would replace it."
+        return f"The {times(have) if have else 'current'} video stays in place until the new one is ready, which then replaces it."
+
+    def start_over(self):
+        app, job, s = self.app, self.job("render"), self.state
+        if messagebox.askokcancel("Start over", f"Start the {self.v['name'].lower()} of the {CATS[job['cat']].lower()} cat over {self.goal(job)}? It "
+                                  f"takes about {about(app.minutes(job))}.\n\nThe {s['ready']} frames in {format_of(s)} will be deleted.",
+                                  icon="warning", parent=app.root):
             app.ask(job)
 
 
@@ -516,13 +591,13 @@ class App:
         top.pack(fill="x", padx=z(14), pady=(z(10), 0))
         self.label(top, "Cat", 10, SOFT).pack(side="left", padx=(0, z(8)))
         self.cats = self.chips(top, CATS, self.cat, 10)
-        self.button(top, "Render all six", self.ask_all, side="right")
+        self.all = self.button(top, "Render all six", self.ask_all, side="right")
         row = tk.Frame(root, bg=BG)
         row.pack(fill="x", padx=z(14), pady=(z(6), 0))
         self.label(row, "Quality", 10, SOFT).pack(side="left", padx=(0, z(8)))
         self.chips(row, CLEAN, self.clean, 10)
         self.label(row, "Size", 10, SOFT).pack(side="left", padx=(z(18), z(8)))
-        self.chips(row, {k: f"{name}  {PICTURE[k][0][0]}×{PICTURE[k][0][1]}" for k, name in SIZE.items()}, self.size, 10)
+        self.sizes = self.chips(row, {k: f"{name}  {times(PICTURE[k][0])}" for k, name in SIZE.items()}, self.size, 10)
         self.strip = tk.Frame(root, bg=BG)                                  # what is being made, and what waits
         self.strip.pack(fill="x", padx=z(14))
         self.listed, self.unfolded, self.ticks, self.marked = None, False, 0, None
@@ -559,8 +634,8 @@ class App:
         self.title = self.label(self.inside, "Quick looks", 11, SOFT)
         for variable in (self.cat, self.clean, self.orbit, self.size):
             variable.trace_add("write", lambda *_: (self.say(""), self.save(), self.tick(again=False)))
-        w, h = z(780), min(z(900), root.winfo_screenheight() - z(90))
-        root.minsize(z(770), z(320))
+        w, h = z(900), min(z(900), root.winfo_screenheight() - z(90))
+        root.minsize(z(880), z(320))
         root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{max(0, root.winfo_screenheight() - z(80) - h) // 3}")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.tick()
@@ -578,13 +653,17 @@ class App:
         b.pack(side=side, padx=(0, z(6)) if side == "left" else (z(6), 0))
         return b
 
+    def light(self, button, on):
+        """Make the button stand out: here is something to do."""
+        button.config(bg=AMBER if on else TROUGH, fg=BG if on else INK, activebackground="#e2bd6d" if on else "#4a515d", activeforeground=BG if on else INK)
+
     def chips(self, row, names, variable, size):
         """Choose one of a few."""
         made = {}
         for value, text in names.items():
             made[value] = tk.Radiobutton(
                 row, text=text, value=value, variable=variable, indicatoron=False, font=("Segoe UI", size), bg=row["bg"], fg=INK,
-                selectcolor="#6b5730", activebackground="#4a515d", activeforeground=INK, relief="flat", bd=0, offrelief="flat",
+                selectcolor=GOLD, activebackground="#4a515d", activeforeground=INK, relief="flat", bd=0, offrelief="flat",
                 padx=self.z(10), pady=self.z(3), highlightthickness=1, highlightbackground=TROUGH, highlightcolor=AMBER, cursor="hand2")
             made[value].pack(side="left", padx=(0, self.z(4)))
         return made
@@ -592,7 +671,7 @@ class App:
     def arrange(self, anew=False):
         """One column of cards, or two in a wide window."""
         z = self.z
-        columns = 2 if self.view.winfo_width() >= z(1440) else 1
+        columns = 2 if self.view.winfo_width() >= z(1720) else 1
         if columns == self.columns and not anew:
             return
         self.columns = columns
@@ -678,6 +757,11 @@ class App:
         """The six videos of a cat, as (card, camera)."""
         return [(c, "swing") for c in self.cards[:-1]] + [(self.cards[-1], o) for o in ORBITS]
 
+    def missing(self, c, orbit, s):
+        """Is this video neither there in the quality and size chosen now, nor on its way?"""
+        job = c.job("render", orbit, s)
+        return not (s["stage"] in LIVE or s["stage"] == "done" and c.fits(s) or self.waiting(job) or self.doing(job))
+
     def drop(self, jobs, ask=False):
         """Take jobs out of the line."""
         if ask and not messagebox.askokcancel("Empty the line", f"Take all {len(jobs)} out of the line? What renders now goes on.", parent=self.root):
@@ -702,12 +786,14 @@ class App:
     def ask_all(self, cameras=False):
         """Line up all six videos of the chosen cat, or just the three of its cinematic. What is up to date is left out."""
         cat, wanted = CATS[self.cat.get()].lower(), self.every()[-3 if cameras else 0:]
-        jobs = []
+        jobs, lost = [], []
         for c, orbit in wanted:
             s = look(self.cat.get(), c.v, orbit)
-            job = c.job(c.kind(s), orbit, s)
-            if not (s["stage"] in LIVE or s["stage"] == "done" and c.fits(s) or self.waiting(job) or self.doing(job)):
+            over = s["stage"] in ("partial", "unmade") and c.lacks(s)       # begun in another size or quality: that would not do
+            job = c.job("render" if over else c.kind(s), orbit, s)
+            if self.missing(c, orbit, s):
                 jobs.append(job)
+                lost.append(f", instead of the {s['ready']} frames in {format_of(s)}" if over and s["look"] else "")
         if not jobs and self.queue and self.hold:
             self.go()
             return
@@ -715,11 +801,11 @@ class App:
             self.say(f"These videos of the {cat} cat are finished, or on their way.")
             self.tick(again=False)
             return
-        times = [self.minutes(j, jobs[:n]) for n, j in enumerate(jobs)]
+        minutes = [self.minutes(j, jobs[:n]) for n, j in enumerate(jobs)]
         if messagebox.askokcancel("Render all", f"Render these videos of the {cat} cat?\n\n" + "\n".join(
-                f"•  {called(j).split(' · ', 1)[1]}, about {about(t)}" for j, t in zip(jobs, times))
-                + f"\n\nTogether about {about(sum(times))}, at {CLEAN[self.clean.get()].lower()} quality, "
-                f"{'x'.join(map(str, PICTURE[self.size.get()][0]))}. The current "
+                f"•  {called(j).split(' · ', 1)[1]}, about {about(t)}{less}" for j, t, less in zip(jobs, minutes, lost))
+                + f"\n\nTogether about {about(sum(minutes))}, at {CLEAN[self.clean.get()].lower()} quality, "
+                f"{times(PICTURE[self.size.get()][0])}. The current "
                 "videos stay in place until the new ones are ready.", parent=self.root):
             self.ask(*jobs, start_all=True)
 
@@ -874,7 +960,7 @@ class App:
                     row.pack(fill="x", pady=(z(6), 0))
                     few = len(self.odd())
                     self.label(row, f"{few} of them {'has' if few == 1 else 'have'} another quality or size.", 9, SOFT).pack(side="left", padx=(0, z(8)))
-                    self.button(row, f"Make all {CLEAN[self.clean.get()]}, {'×'.join(map(str, PICTURE[self.size.get()][0]))}", self.even, size=9)
+                    self.button(row, f"Make all {CLEAN[self.clean.get()]}, {times(PICTURE[self.size.get()][0])}", self.even, size=9)
                 if self.unfolded and len(self.queue) > 3:
                     self.list_all(wide)
         if now and self.now:
@@ -898,7 +984,7 @@ class App:
             row.pack(fill="x", pady=(z(7), 0))
             self.label(row, CATS[cat], 10, INK, bold=True).pack(side="left")
             if not quick:
-                self.label(row, f"{CLEAN[clean]}, {'×'.join(map(str, PICTURE[size][0]))}", 9, SOFT).pack(side="left", padx=(z(8), 0))
+                self.label(row, f"{CLEAN[clean]}, {times(PICTURE[size][0])}", 9, SOFT).pack(side="left", padx=(z(8), 0))
             if len(jobs) > 1:
                 self.button(row, f"Remove all {len(jobs)}", lambda jobs=jobs: self.drop(jobs), side="right", size=9)
             row, used = None, wide
@@ -917,12 +1003,25 @@ class App:
         self.tick(again=False)
 
     def mark(self):
-        """A tick behind every cat and camera whose videos are up to date, in at least the quality and size chosen now."""
-        fits = lambda cat, c, orbit: (lambda s: s["stage"] == "done" and c.fits(s))(look(cat, c.v, orbit))
+        """What is ready in at least the quality and size chosen now: a tick behind every cat and camera, the number of the cat's
+        videos behind each size, and on the button how many are missing."""
+        fits = lambda s, c, size=None: s["stage"] == "done" and c.fits(s, size)
+        every = self.every()
         for cat, chip in self.cats.items():
-            chip.config(text=CATS[cat] + (" ✓" if all(fits(cat, *one) for one in self.every()) else ""))
-        for orbit, chip in self.cards[-1].cameras.items():
-            chip.config(text=ORBITS[orbit] + (" ✓" if fits(self.cat.get(), self.cards[-1], orbit) else ""))
+            made = [look(cat, c.v, orbit) for c, orbit in every]
+            chip.config(text=CATS[cat] + (" ✓" if all(fits(s, c) for s, (c, _) in zip(made, every)) else ""))
+            if cat == self.cat.get():
+                mine = made
+        for size, chip in self.sizes.items():
+            n = sum(fits(s, c, size) for s, (c, _) in zip(mine, every))
+            chip.config(text=f"{SIZE[size]}  {times(PICTURE[size][0])}   " + ("✓" if n == len(every) else f"{n} of {len(every)} ready"))
+        for (c, orbit), s in list(zip(every, mine))[-len(ORBITS):]:
+            c.cameras[orbit].config(text=ORBITS[orbit] + (" ✓" if fits(s, c) else ""))
+        n = sum(self.missing(c, orbit, s) for (c, orbit), s in zip(every, mine))
+        ready = all(fits(s, c) for s, (c, _) in zip(mine, every))
+        self.all.config(text="All six are ready ✓" if ready else "All on their way" if not n else "Render all six" if n == len(every) else
+                        f"Render the {n} missing" if n > 1 else "Render the missing one")
+        self.light(self.all, n)
 
     def tick(self, again=True):
         try:
@@ -965,14 +1064,15 @@ class App:
         elif self.proc:
             now = called(self.job), "Starting Blender…", None
         self.list_queue(now)
-        if self.ticks % 10 == 0 or self.marked != (self.cat.get(), self.clean.get(), self.size.get(), self.version, bool(now)):
-            self.marked = self.cat.get(), self.clean.get(), self.size.get(), self.version, bool(now)
+        shown = self.cat.get(), self.clean.get(), self.size.get(), self.version, now and now[0], len(self.queue)
+        if self.ticks % 10 == 0 or self.marked != shown:
+            self.marked = shown
             self.mark()
         self.free.config(state="disabled" if now else "normal")
         self.root.title((f"{int(100 * now[2]['ready'] / now[2]['total'])}% " if now and now[2] else "") + (f"{now[0]} · " if now else "") + "Cat render")
         self.note.config(text=self.message or ("You can close this window and the render keeps going. While it is open, it keeps the PC awake "
-                                               "and starts what is next in line." if now else "One thing renders at a time. Ask for more and "
-                                               "they wait in line."))
+                                               "and starts what is next in line." if now else "✓ means ready in the quality and size chosen above. "
+                                               "One thing renders at a time. Ask for more and they wait in line."))
         # ask Windows not to sleep while a render is running (undone when it ends or the window closes)
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if now else 0x80000000)
 
