@@ -170,7 +170,7 @@ if QUICK:
     SHOT, VIDEO = f"{SHOT}_{QUICK}", f"{VIDEO}_{QUICK}"
 # What the frames look like. Frames made with another look are never mixed into a video. Raise the version when a change to
 # the cat would show next to the videos made before it. When only what it does in one clip changes, raise that clip's take.
-TAKE = dict(pause=2, sit=2)
+TAKE = dict(pause=2, sit=3)
 LOOK = dict(version=5, coat=args.coat, res=list(args.res), samples=args.samples, clean=args.clean, fur=args.fur, hairs=args.hairs,
             cam=args.cam, **(dict(orbit=args.orbit) if args.cinematic else dict(take=TAKE[SHOT.split("_")[0]]) if CLIP else {}))
 if max(args.stills, default=0) > TOTAL:

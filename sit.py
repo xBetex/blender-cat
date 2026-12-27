@@ -65,6 +65,8 @@ THIGH_FOLDED = 1.9, 1.1, 0.75, 0.09, -0.05, 0.71                # sitting, the t
 THIGH_OPEN = 1.25, 0.85, 0.52, -0.1, 0.0, 0.88                  # standing up, it is long and flat,
 CALF = 0.85, 0.42, 0.42, 0.3, -0.12, 0.86                       # and so is the calf behind the shin
 GROWN = 0.65                                    # the haunch has its full size when the cat is this far down
+BENDS = 4                                       # the legs fold sooner than the rump sinks (1 would be together), and the muscles
+                                                # grow with them: about as much as the knee bends
 TENSE = 0.12, 0.30                              # a muscle at work is this much shorter, and this much thicker
 BLEND = 0.8                                     # how widely it runs out into the flank, against its own size: no edge shows
 DEEP = 0.1                                      # skin folded away inside it stays this much of its depth below the surface
@@ -102,10 +104,11 @@ def state(t):
 
 
 def muscles(t):
-    """The muscles of a hind leg at time t, like THIGH_OPEN and CALF. They come forward as the walk ends, carry the weight down,
-    rest while the cat sits, and tighten to push it up. In the walk they are specks deep inside: nothing shows."""
+    """The muscles of a hind leg at time t, like THIGH_OPEN and CALF. They fill out as the leg folds and draw in as it opens, never
+    while the cat only stands: that would look like a thigh being pumped up. They carry the weight down, rest while the cat
+    sits, and tighten to push it up. In the walk they are specks deep inside: nothing shows."""
     down = there(*DOWN, *UP, t)
-    shown = there(56, 84, UP[1], UP[1] + 34, t)
+    shown = math.sqrt(1 - (1 - down) ** BENDS)
     work = max(0.6 * there(DOWN[0] - 4, DOWN[0] + 16, DOWN[1] - 20, DOWN[1], t), there(UP[0] - 6, UP[0] + 16, UP[1] - 14, UP[1] + 16, t))
     fold = ease(0.0, GROWN, down)
     thigh = [a + (b - a) * fold for a, b in zip(THIGH_OPEN, THIGH_FOLDED)]
