@@ -93,8 +93,8 @@ ap.add_argument("--save", default="")
 ap.add_argument("--cinematic", action="store_true",
                 help="a camera that moves around the cat instead of the fixed side view")
 ap.add_argument("--orbit", default="swing", choices=["swing", "back", "circle"],
-                help="--cinematic: swing from the side view to the front and beyond, and back (10.4 s), go round behind it and come back "
-                "(13.9 s), or circle it, always the same way (10.4 s)")
+                help="--cinematic, from the side view and back to it: swing to the front and beyond (10.4 s), go a little behind the cat, "
+                "then round its front to the far side and back (13.9 s), or circle it once (10.4 s)")
 ap.add_argument("--preview", action="store_true",
                 help="instead of --render, a quick look: this video at half size with every other frame")
 ap.add_argument("--pictures", action="store_true",
@@ -146,8 +146,8 @@ CLIP_AT = WALK + 1                                               # and the frame
 # Blinks: first frame, then frames to close, rest and reopen. The side view's slow one falls in its second walk loop, so
 # the first can be reused around it (see twins). The cinematic's comes when the camera is in front of the cat.
 BLINKS = ([(CLIP_AT + first, *rest) for first, *rest in CLIP.BLINKS] if CLIP else [(WALK + 20, 22, 12, 34)] if SHOT == "loop" else
-          [(72, 22, 12, 34), (258, *eyes.QUICK), (330, *eyes.QUICK)] if args.orbit == "back" else
-          [(44, 22, 12, 34), (154, *eyes.QUICK), (241, *eyes.QUICK)])
+          [(50, *eyes.QUICK), (147, 22, 12, 34), (300, *eyes.QUICK)] if args.orbit == "back" else
+          [(50 if args.orbit == "circle" else 44, 22, 12, 34), (154, *eyes.QUICK), (241, *eyes.QUICK)])
 # Ear flicks: (first frame, ear: 1 near the camera, -1 far). In the side view it falls in the first walk loop, at a
 # moment whose twin in the second loop is inside the blink, so no extra frame has to be rendered for it.
 TWITCHES = dict(loop=[(48, 1)], pause=[(CLIP_AT + t, side) for t, side in pause.TWITCH],
@@ -1867,25 +1867,26 @@ CAM_DIST, CAM_UP = 2.0, 0.16    # the side view's camera: this far from the cat,
 
 def orbit(t):
     """Cinematic camera at loop time t (0..1): yaw, elevation (radians), distance, look-at offset (x, z). It is low and
-    close in front of the cat, higher and wider behind it. Every term has period 1, so the last frame leads into the first."""
-    w = 2 * math.pi
-    if args.orbit == "circle":                                 # one full turn that lingers in front and behind
-        t0 = 0.105                                             # the front three-quarter moment
-        front = math.cos(w * (t - t0))                         # 1 at the front, -1 at the rear
-        yaw = 12 + 360 * t + 22 * math.sin(2 * w * (t - t0) + math.pi)
-    else:                                                      # out and back again, slowing down at both ends
-        a, b = dict(swing=(args.cam, 124), back=(-45, 180))[args.orbit]
-        yaw = (a + b) / 2 - (b - a) / 2 * math.cos(w * t)
-        front = math.cos(math.radians(yaw - 68))
+    close in front of the cat, higher and wider behind it. It begins and ends at rest in the side view, so the walk can join it
+    and the last frame leads into the first."""
+    if args.orbit == "swing":                                  # to the front and beyond, and back
+        yaw = (args.cam + 124) / 2 - (124 - args.cam) / 2 * math.cos(2 * math.pi * t)
+    elif args.orbit == "circle":                               # once round, at an even pace in between
+        speed_up, slow_down = pause.eased(0.0, 0.25, t), pause.eased(0.75, 1.0, t)
+        yaw = args.cam + 360 * (speed_up - slow_down) / 0.75
+    else:                                                      # a little behind the cat, round its front to the far side, and back
+        stops = (0.0, args.cam), (0.18, -45), (0.64, 180), (1.0, args.cam)
+        (a, start), (b, end) = next(pair for pair in zip(stops, stops[1:]) if t <= pair[1][0] or pair[1][0] == 1.0)
+        yaw = start + (end - start) * smooth(a, b, t)
+    front = math.cos(math.radians(yaw - 68))                   # 1 in front of the cat, -1 behind it
     view = math.radians(yaw), math.radians(13 - 11 * front), 2.02 - 0.08 * front, -0.03 * front, 0.005 - 0.009 * front
-    if args.orbit == "swing":                                  # from the side view and back to it, so the walk can join it
-        side = math.radians(args.cam), math.atan2(CAM_UP, CAM_DIST), math.hypot(CAM_UP, CAM_DIST), 0.0, 0.0
-        view = [s + (v - s) * away(t) for s, v in zip(side, view)]
+    side = view[0], math.atan2(CAM_UP, CAM_DIST), math.hypot(CAM_UP, CAM_DIST), 0.0, 0.0
+    view = [s + (v - s) * away(t) for s, v in zip(side, view)]
     return *view[:3], view[3:]
 
 
 def away(t):
-    """How far the swinging camera has left the side view at loop time t: 0 there, 1 well before it is in front of the cat."""
+    """How far the camera has left the side view at loop time t: 0 there, 1 well before it is in front of the cat."""
     return smooth(0.0, 0.4, (1 - math.cos(2 * math.pi * t)) / 2)
 
 
@@ -1988,7 +1989,7 @@ def setup_scene(cat):
     area("Rim", center + Vector((0.4, 0.9, 0.6)), 14, 0.8, shadow=False)
     if args.cinematic:                               # the far side is seen too, so light it
         far = area("FarFill", center + Vector((-0.7, 0.9, 0.5)), 12, 1.2, (1.0, 0.96, 0.9), shadow=False)
-        for f in range(1, TOTAL + 2) if args.orbit == "swing" else ():         # the side view does without it
+        for f in range(1, TOTAL + 2):                                          # the side view does without it
             far.energy = 12 * away((f - 1) / TOTAL)
             far.keyframe_insert("energy", frame=f)
     glint(sc, cam)
@@ -2060,7 +2061,8 @@ def encode(out, ff):
             os.remove(new)
     if STATUS["stride"]:
         with open(os.path.join(out, VIDEO + ".js"), "w") as fh:
-            fh.write(f"strides.{VIDEO.split('_')[2]} = {json.dumps(STATUS['stride'])};\n")
+            name = f"cinematic_{args.orbit}" if args.cinematic else VIDEO.split("_")[2]
+            fh.write(f"strides.{name} = {json.dumps(STATUS['stride'])};\n")
     print(f"ENCODE {webm}")
     print(f"ENCODE {mp4}")
 
@@ -2167,7 +2169,7 @@ STATUS = {"done": 0, "todo": 0, "look": made_with(SHOT), "stride": made_with(SHO
 def stride_on_screen():
     """For play.html: how far the paws nearest the camera slide back per frame while they stand, as a share of the picture's
     width (between the front and the back one, which is a little further away), and when the cat stops and starts. In the
-    cinematic it is the picture that stops: while the camera swings away, it begins to go along with the cat."""
+    cinematic it is the picture that stops: while the camera leaves the side view, it begins to go along with the cat."""
     from bpy_extras.object_utils import world_to_camera_view
     sc, rates = bpy.context.scene, []
     for k in ("fore", "hind"):
@@ -2302,7 +2304,7 @@ def render_loop(sc):
         if not keep or n > LAST or not whole(old):
             os.remove(old)
     sc.frame_set(1)                                           # there every camera that can join the walk is the side view's
-    STATUS.update(look=LOOK, stride=None if args.cinematic and args.orbit != "swing" else stride_on_screen())
+    STATUS.update(look=LOOK, stride=stride_on_screen())
 
     if not args.cinematic:                                    # its camera moves
         borrow(sc)

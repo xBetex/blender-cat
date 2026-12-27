@@ -29,7 +29,7 @@ It makes four videos of each cat, each with a transparent background and with a 
 | Side view | 6.9 s | fixed |
 | Stop and look | 13.9 s | fixed; made for the walk across the screen |
 | Sit down | 17.3 s | fixed; made for the walk across the screen |
-| Cinematic | 10.4 s | swings from the side view to the front of the cat and beyond, and back; or goes round behind it and back (13.9 s), or circles it |
+| Cinematic | 10.4 s | leaves the side view and comes back to it: swings to the front of the cat and beyond; or goes a little behind it, round its front to the far side and back (13.9 s); or circles it once |
 
 ![The cat stops, looks at you with a slow blink, and walks on](docs/look.gif)
 
@@ -48,7 +48,8 @@ It makes four videos of each cat, each with a transparent background and with a 
 ## Make the videos
 
 **On Windows**, double-click `render_ui.pyw`. Choose a cat, then ask for a video, a quick preview of it (a few minutes, half
-size) or four test pictures (about a minute). One thing renders at a time and the rest waits in line. The window shows the
+size) or four test pictures (about a minute). **For the stream** makes smaller videos, which is enough for a cat that walks
+across a 1280x720 stream and takes a third less time. One thing renders at a time and the rest waits in line. The window shows the
 progress, the time left and the newest frame, and can stop, continue and play. **Free up space** deletes the single frames of
 finished videos (some 200 MB each), after asking, and leaves those a render can still use. The window needs
 [Python 3](https://www.python.org/downloads/); `pip install pillow` is optional and makes the pictures smoother.
@@ -70,12 +71,12 @@ The results go to `renders/model/`, and for the other cats to `renders/gray/`, `
 |---|---|
 | `cat_model_walk_alpha.webm`, and the same with `pause`, `sit` and `cinematic` | OBS Media Source with Loop on; transparent |
 | `cat_model_walk_green.mp4`, and the same with `pause`, `sit` and `cinematic` | a Chroma Key filter; the green is `#00ff00` |
-| `cat_model_walk.js`, and the same with `pause`, `sit` and `cinematic_swing` | `play.html`: how long the cat's steps are in that video. Keep it next to it |
+| `cat_model_walk.js`, and the same with `pause`, `sit` and the `cinematic` ones | `play.html`: how long the cat's steps are in that video. Keep it next to it |
 
 The cinematic has a video for each camera: `cinematic_swing`, `cinematic_back`, and plain `cinematic` for the circle.
 
-The walk across the screen (below) switches between the side view, the pause, the sit and the cinematic's `swing`, whose camera
-begins and ends at the side view. Render them with the same options, or the cat changes a little on the way.
+The walk across the screen (below) switches between the side view, the pause, the sit and the cinematics, whose cameras begin
+and end at the side view. Render them with the same options, or the cat changes a little on the way.
 
 ## Play them
 
@@ -88,9 +89,9 @@ begins and ends at the side view. Render them with the same options, or the cat 
 | `?v=cinematic&camera=back` | the one that goes round and comes back; `camera=circle`: the one that circles it; `camera=swing`: only the one in front |
 | `?v=pause` | the clip in which the cat stops and looks |
 | `?v=sit` | the clip in which it sits down |
-| `?walk=1` | the cat walks across the window now and then. Sometimes it stops or sits down to look at you, or the camera swings around it. Click the window to call it |
+| `?walk=1` | the cat walks across the window now and then. Sometimes it stops or sits down to look at you, or the camera goes around it. Click the window to call it |
 | `&size=30` | with `walk`: the cat's picture is 30 % of the window's height (default 50) |
-| `&stop=look` | with `walk`: it stops and looks at you on every crossing. `stop=sit`: it sits down every time; `stop=cinematic`: the camera swings to its front and back; `stop=no`: it just walks |
+| `&stop=look` | with `walk`: it stops and looks at you on every crossing. `stop=sit`: it sits down every time; `stop=cinematic`: the camera goes around it, each time in one of the ways you have rendered (`&camera=swing`, `back` or `circle`: always in that one); `stop=no`: it just walks |
 | `&rest=120` | with `walk`: it stays away for up to 120 seconds between two crossings (default 20) |
 | `&on=scene` | with `walk`, in OBS: it crosses only when you change the scene |
 | `&on=live` | with `walk`, in OBS: it crosses when the stream or the virtual camera starts. `&on=scene,live` does both |
@@ -121,6 +122,7 @@ They go after the `--`:
 | `--encode-only` | rebuild the videos from the finished frames |
 | `--no-encode` | with `--render`: the frames only, no videos (works without ffmpeg) |
 | `--res 1920x1080` | picture size (default 1280x720) |
+| `--res 800x450 --samples 40` | what the window calls "For the stream" |
 | `--samples 48` | cleaner picture, slower (default 20) |
 | `--clean fine` | take the last grain out more carefully: a little calmer, nearly twice as slow (default `fast`) |
 | `--coat gray` | another cat: `gray`, `gray-tabby` or `ginger` (default `brown`) |

@@ -37,6 +37,9 @@ BG, CARD, TROUGH, INK, SOFT = "#1f2329", "#292e36", "#3a404a", "#eceef1", "#a3ab
 AMBER, GREEN = "#d3a850", "#8fae6b"
 CATS = {"brown": "Brown tabby", "gray": "Gray", "gray-tabby": "Gray tabby", "ginger": "Ginger"}
 CLEAN = {"fast": "Faster", "fine": "Finest"}
+# Walking across a 1280x720 stream the cat's picture is 640x360, so a smaller one does. More samples keep its whiskers clean.
+SIZE = {"stream": "For the stream", "full": "Full"}
+PICTURE = {"stream": ((800, 450), 40), "full": ((1280, 720), 20)}                # width and height, and samples
 ORBITS = {"swing": "Swing in front", "back": "Round and back", "circle": "Circle"}
 QUICK = {"preview": "Quick preview", "pictures": "4 pictures"}
 VIDEOS = [                                          # poses: how many frames Blender really has to make, on its own
@@ -52,7 +55,7 @@ VIDEOS = [                                          # poses: how many frames Ble
 VIDEO = {v["key"]: v for v in VIDEOS}
 ROUND_FRAMES = 416                                  # the camera that goes round and back takes longer
 WALKS, SHARED = ("loop", "pause", "sit"), 91        # these begin with the same walk, and take so many frames of it from each other
-SECONDS = dict(fast=5.2, fine=9.7)                  # a frame, until this computer has shown its own speed
+SECONDS = dict(stream=dict(fast=3.3, fine=4.6), full=dict(fast=5.4, fine=9.7))     # a frame, until this computer has shown its own speed
 ENCODE_SECONDS = 60
 LIVE = ("building", "rendering", "encoding")
 RIG = os.path.join(HERE, "rig_model.py")
@@ -140,15 +143,15 @@ def shot_file(v, orbit):
 
 
 def alike(a, b):
-    """The same cat in the same picture? The clean-up only changes the last trace of grain."""
-    return {**a, "clean": 0} == {**b, "clean": 0}
+    """The same cat in the same picture? How big and how clean it is hardly shows on a stream."""
+    return all(a.get(k) == b.get(k) for k in {*a, *b} - {"clean", "res", "samples"})
 
 
 def weight(files):
     return sum(os.path.getsize(f) for f in files)
 
 
-def size(n):
+def megabytes(n):
     return f"{n / 2 ** 20:.0f} MB" if n < 1000 * 2 ** 20 else f"{n / 2 ** 30:.1f} GB"
 
 
@@ -237,14 +240,19 @@ def called(job):
     return name
 
 
-def pace(clean):
-    """Seconds a frame takes here, from the last long render with this clean-up."""
+def size_of(look):
+    """The size (SIZE) of a video with this look, or None if it was made in another one."""
+    return next((k for k, (res, samples) in PICTURE.items() if (look.get("res"), look.get("samples")) == (list(res), samples)), None)
+
+
+def pace(clean, size):
+    """Seconds a frame takes here, from the last long render with this clean-up and size."""
     known = []
     for path in glob.glob(os.path.join(opt.dir, "*", "progress_*.json")):
         st = read(path)
-        if (st.get("look") or {}).get("clean") == clean and st.get("done", 0) > 20 and st.get("last"):
+        if (st.get("look") or {}).get("clean") == clean and size_of(st["look"]) == size and st.get("done", 0) > 20 and st.get("last"):
             known.append((st["last"], (st["last"] - st["started"]) / st["done"]))
-    return max(known)[1] if known else SECONDS[clean]
+    return max(known)[1] if known else SECONDS[size][clean]
 
 
 def find_blender():
@@ -366,11 +374,12 @@ class Card(Box):
         """A line for the queue. An unfinished video goes on with the settings it was started with."""
         old = (s or self.state)["look"] if kind == "resume" else {}
         return dict(cat=self.app.cat.get(), key=self.v["key"], kind=kind, clean=old.get("clean", self.app.clean.get()),
-                    orbit=orbit or self.app.orbit.get())
+                    size=size_of(old) or self.app.size.get(), orbit=orbit or self.app.orbit.get())
 
     def fits(self, s):
-        """Was it made with the cat's present look, and at least the quality chosen in this window?"""
-        return s["look"].get("version") == self.app.version and s["look"].get("clean") in (self.app.clean.get(), "fine")
+        """Was it made with the cat's present look, and at least the quality and size chosen in this window?"""
+        return s["look"].get("version") == self.app.version and s["look"].get("clean") in (self.app.clean.get(), "fine") and \
+            s["look"].get("res", [0])[0] >= PICTURE[self.app.size.get()][0][0]
 
     def kind(self, s=None):
         """What the main button would do."""
@@ -415,8 +424,8 @@ class Card(Box):
                      state="disabled" if app.doing(self.job(kind)) else "normal")
         for b in self.play:
             b.config(state="normal" if s["video"] else "disabled")
-        if self.v["key"] == "cinematic":                                    # the walk is joined to the camera that swings in front
-            note = os.path.join(folder(app.cat.get()), shot_file(self.v, "swing") + ".js")
+        if self.v["key"] == "cinematic":                                    # older videos begin elsewhere than the side view
+            note = os.path.join(folder(app.cat.get()), shot_file(self.v, app.orbit.get()) + ".js")
             self.play[1].config(state="normal" if os.path.exists(note) else "disabled")
         at, key = folder(app.cat.get()), self.v["key"]
         tried = shot(key, app.orbit.get()) + "_pictures"
@@ -489,8 +498,10 @@ class App:
         was = read(self.memory)
         choice = lambda name, among, first: tk.StringVar(value=was.get(name) if was.get(name) in among else first)
         self.cat, self.clean, self.orbit = choice("cat", CATS, "brown"), choice("clean", CLEAN, "fast"), choice("orbit", ORBITS, "swing")
-        self.queue = [j for j in was.get("queue", []) if isinstance(j, dict) and j.get("cat") in CATS and j.get("key") in VIDEO
-                      and j.get("clean") in CLEAN and j.get("orbit") in ORBITS and j.get("kind") in ("render", "resume", "encode", *QUICK)]
+        self.size = choice("size", SIZE, "stream")
+        sound = lambda j: isinstance(j, dict) and all(j.get(k) in among for k, among in dict(
+            cat=CATS, key=VIDEO, clean=CLEAN, size=SIZE, orbit=ORBITS, kind=("render", "resume", "encode", *QUICK)).items())
+        self.queue = [j for j in was.get("queue", []) if sound(j)]
         self.hold = bool(self.queue)                                        # left over from last time: wait for a click
         self.proc = self.job = self.log = self.stopped = None
         self.message, self.previews, self.columns, self.version, self.seen = "", [], 0, 0, None
@@ -499,9 +510,13 @@ class App:
         top.pack(fill="x", padx=z(14), pady=(z(10), 0))
         self.label(top, "Cat", 10, SOFT).pack(side="left", padx=(0, z(8)))
         self.chips(top, CATS, self.cat, 10)
-        self.label(top, "Quality", 10, SOFT).pack(side="left", padx=(z(18), z(8)))
-        self.chips(top, CLEAN, self.clean, 10)
         self.all = self.button(top, "Render all four", self.ask_all, side="right")
+        row = tk.Frame(root, bg=BG)
+        row.pack(fill="x", padx=z(14), pady=(z(6), 0))
+        self.label(row, "Quality", 10, SOFT).pack(side="left", padx=(0, z(8)))
+        self.chips(row, CLEAN, self.clean, 10)
+        self.label(row, "Size", 10, SOFT).pack(side="left", padx=(z(18), z(8)))
+        self.chips(row, {k: f"{name}  {PICTURE[k][0][0]}×{PICTURE[k][0][1]}" for k, name in SIZE.items()}, self.size, 10)
         self.strip = tk.Frame(root, bg=BG)                                  # what is being made, and what waits
         self.strip.pack(fill="x", padx=z(14))
         self.listed = None
@@ -536,7 +551,7 @@ class App:
 
         self.cards = [Card(self, v) for v in VIDEOS]
         self.title = self.label(self.inside, "Quick looks", 11, SOFT)
-        for variable in (self.cat, self.clean, self.orbit):
+        for variable in (self.cat, self.clean, self.orbit, self.size):
             variable.trace_add("write", lambda *_: (self.say(""), self.save(), self.tick(again=False)))
         w, h = z(780), min(z(900), root.winfo_screenheight() - z(90))
         root.minsize(z(680), z(320))
@@ -603,18 +618,18 @@ class App:
     def shares(self, job, before):
         """Will another video have the walk this one begins with? One that is finished, or comes before it in line."""
         others = [k for k in WALKS if k != job["key"]] if job["key"] in WALKS else []
-        if any(j["key"] in others and (j["cat"], j["clean"]) == (job["cat"], job["clean"]) for j in before):
+        if any(j["key"] in others and all(j[k] == job[k] for k in ("cat", "clean", "size")) for j in before):
             return True
         made = [look(job["cat"], VIDEO[k], job["orbit"]) for k in others]
-        return any(s["ready"] == s["total"] and (s["look"].get("version"), s["look"].get("clean")) == (self.version, job["clean"])
-                   for s in made)
+        return any(s["ready"] == s["total"] and (s["look"].get("version"), s["look"].get("clean"), size_of(s["look"])) ==
+                   (self.version, job["clean"], job["size"]) for s in made)
 
     def minutes(self, job, before=()):
         v, frames = VIDEO[job["key"]], VIDEO[job["key"]]["poses"]
         if job["key"] == "cinematic" and job["orbit"] == "back":
             frames = ROUND_FRAMES
         if job["kind"] in QUICK:
-            return 1 + (4 * pace("fast") if job["kind"] == "pictures" else frames / 2 * 2.7) / 60
+            return 1 + (4 * pace("fast", "full") if job["kind"] == "pictures" else frames / 2 * 2.7) / 60
         if job["kind"] == "encode":
             return 1
         if job["kind"] == "resume":
@@ -622,7 +637,7 @@ class App:
             frames *= 1 - s["ready"] / s["total"]
         elif job["kind"] == "render" and self.shares(job, before):
             frames -= SHARED
-        return 1 + (frames * pace(job["clean"]) + ENCODE_SECONDS) / 60
+        return 1 + (frames * pace(job["clean"], job["size"]) + ENCODE_SECONDS) / 60
 
     def same(self, a, b):
         """The same video of the same cat; a render, its continuation and its encoding are one thing."""
@@ -669,7 +684,8 @@ class App:
         times = [self.minutes(j, jobs[:n]) for n, j in enumerate(jobs)]
         if messagebox.askokcancel("Render all", f"Render these videos of the {cat} cat?\n\n" + "\n".join(
                 f"•  {called(j).split(' · ', 1)[1]}, about {about(t)}" for j, t in zip(jobs, times))
-                + f"\n\nTogether about {about(sum(times))}, at {CLEAN[self.clean.get()].lower()} quality. The current "
+                + f"\n\nTogether about {about(sum(times))}, at {CLEAN[self.clean.get()].lower()} quality, "
+                f"{'x'.join(map(str, PICTURE[self.size.get()][0]))}. The current "
                 "videos stay in place until the new ones are ready.", parent=self.root):
             self.ask(*jobs, start_all=True)
 
@@ -679,7 +695,7 @@ class App:
             for path in glob.glob(os.path.join(opt.dir, "*", "*.freed")):
                 shutil.rmtree(path, ignore_errors=True)
         name = lambda cat, v, orbit: called(dict(cat=cat, key=v["key"], kind="render", orbit=orbit))
-        listed = lambda some: "\n".join(f"•  {name(*what)}, {size(weight(files))}" for *what, files in some)
+        listed = lambda some: "\n".join(f"•  {name(*what)}, {megabytes(weight(files))}" for *what, files in some)
         sweep()                                     # what an interrupted clean-up left behind
         free, keep = spare(self.version)
         kept = "\n\nThese stay, because a render can still use them:\n\n" + listed(keep) if keep else ""
@@ -687,7 +703,7 @@ class App:
             messagebox.showinfo("Free up space", "There is nothing to free up." + kept, parent=self.root)
             return
         if not messagebox.askokcancel("Free up space", f"Delete the single frames of these finished videos?\n\n{listed(free)}\n\n"
-                                      f"Together {size(sum(weight(f[-1]) for f in free))}. The videos stay, and play as before. This can't be "
+                                      f"Together {megabytes(sum(weight(f[-1]) for f in free))}. The videos stay, and play as before. This can't be "
                                       "undone: without its frames, a video can only be changed by rendering it again." + kept,
                                       icon="warning", default="cancel", parent=self.root):
             return
@@ -707,7 +723,7 @@ class App:
                     stuck.append(name(cat, v, orbit))
             sweep()
             self.root.config(cursor="")
-            self.say((f"Freed {size(gone)}. " if gone else "") + (f"Open in another program, so left alone: {', '.join(stuck)}." if stuck else ""))
+            self.say((f"Freed {megabytes(gone)}. " if gone else "") + (f"Open in another program, so left alone: {', '.join(stuck)}." if stuck else ""))
         self.tick(again=False)
 
     def busy(self):
@@ -726,7 +742,11 @@ class App:
             os.path.join(at, f"progress_{shot(job['key'], job['orbit'])}.log")
         do = {"render": ["--render"], "resume": ["--render", "--resume"], "encode": ["--encode-only"]}.get(job["kind"], ["--" + job["kind"]])
         cmd = [exe, "-b", "--python-exit-code", "1", "-P", RIG, "--", *do, "--out", at, "--coat", job["cat"],
-               "--clean", job["clean"], "--orbit", job["orbit"], *v["args"], *opt.args.split()]
+               "--clean", job["clean"], "--orbit", job["orbit"], *v["args"]]
+        if not quick:                                                       # a quick look has a size of its own
+            res, samples = PICTURE[job["size"]]
+            cmd += ["--res", "%dx%d" % res, "--samples", str(samples)]
+        cmd += opt.args.split()
         with open(self.log, "w") as fh:
             self.proc = subprocess.Popen(cmd, cwd=HERE, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                          creationflags=NO_WINDOW)
@@ -753,7 +773,7 @@ class App:
         try:
             os.makedirs(opt.dir, exist_ok=True)
             with open(self.memory, "w", encoding="utf-8") as fh:
-                json.dump(dict(cat=self.cat.get(), clean=self.clean.get(), orbit=self.orbit.get(), queue=self.queue), fh, indent=1)
+                json.dump(dict(cat=self.cat.get(), clean=self.clean.get(), orbit=self.orbit.get(), size=self.size.get(), queue=self.queue), fh, indent=1)
         except OSError:
             pass
 
@@ -769,7 +789,7 @@ class App:
         self.root.destroy()
 
     def open_player(self, page):
-        camera = f"camera={self.orbit.get()}" if page == "v=cinematic" else ""
+        camera = f"camera={self.orbit.get()}" if "cinematic" in page else ""
         query = "&".join(part for part in (page, camera, f"cat={self.cat.get()}" if self.cat.get() != "brown" else "") if part)
         url = "file:///" + os.path.join(HERE, "play.html").replace("\\", "/") + (f"?{query}" if query else "")
         for root in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")):

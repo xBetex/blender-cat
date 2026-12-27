@@ -21,8 +21,9 @@
      ?walk=1 lets the side view walk across the window now and then. Click the window to call it at once.
          &size=50   how tall its picture is, in % of the window
          &rest=20   the longest it stays away between two crossings, in seconds
-         &stop=look stop and look at you on every crossing; &stop=sit: sit down; &stop=cinematic: the camera swings to its
-                    front and back; &stop=no: just walk (without it: now and then, one of them)
+         &stop=look stop and look at you on every crossing; &stop=sit: sit down; &stop=cinematic: the camera leaves the
+                    side view, with &camera=swing, back or circle always in that way; &stop=no: just walk (without it: now
+                    and then, one of them)
          &on=scene  in OBS: cross only when the scene changes; &on=live: when the stream or virtual camera starts;
                     &on=scene,live: both
      ?bg=transparent (OBS) or ?bg=RRGGBB; default green for Chroma Key. -->
@@ -36,8 +37,8 @@
   const video = document.querySelector('video');
   const coat = (q.get('cat') || 'brown').toLowerCase(), cat = coat === 'brown' ? 'model' : coat;
   const all = ['swing', 'back', 'circle'], cameras = all.includes(q.get('camera')) ? [q.get('camera')] : all;
-  const shots = { walk: walk ? ['walk'] : ['walk', 'pause'],         // play the first one that is there
-                  cinematic: cameras.map(name => name === 'circle' ? 'cinematic' : 'cinematic_' + name) }[shot] || [shot];
+  const film = camera => camera === 'circle' ? 'cinematic' : 'cinematic_' + camera;
+  const shots = { walk: walk ? ['walk'] : ['walk', 'pause'], cinematic: cameras.map(film) }[shot] || [shot];    // play the first that is there
   const file = name => `renders/${cat}/cat_model_${name}_alpha.webm`;
   document.title = walk ? 'Cat (Blender walk)' : shot === 'walk' ? 'Cat (Blender)' : `Cat (Blender ${shot})`;
   const bg = q.get('bg');
@@ -68,7 +69,7 @@
   });
   if (!['brown', 'gray', 'gray-tabby', 'ginger'].includes(coat))
     say(`There is no cat called "${coat}". Choose brown, gray, gray-tabby or ginger: for example ?cat=gray`);
-  else if (walk) Promise.all(['walk', 'pause', 'sit', 'cinematic_swing'].map(measured)).then(stroll);
+  else if (walk) Promise.all(['walk', 'pause', 'sit', ...cameras.map(film)].map(measured)).then(stroll);
   else play(...shots);
 
   // The cat walks in place in the videos, so its standing paws slide back by `step` of the picture's width per frame.
@@ -96,15 +97,18 @@
     const second = video.cloneNode();
     const tape = name => Object.assign(video.cloneNode(), { src: file(name) });
     const pauses = [tape('pause'), tape('pause')], sits = [tape('sit')];
-    const cinema = strides.cinematic ? [tape('cinematic_swing')] : [];     // older ones don't begin and end at the side view
+    strides.cinematic_swing ??= strides.cinematic;                         // what older notes call it
+    const cinema = cameras.filter(name => strides['cinematic_' + name])    // older videos don't begin and end at the side view
+      .map(name => ({ name: 'cinematic_' + name, tapes: [tape(film(name))], from: 0, to: name === 'back' ? 416 : 312 }));
+    const kinds = { pause: ['pause'], sit: ['sit'], cinematic: cinema.map(({ name }) => name) };
     const clips = {
       flick: { tapes: [video, second], from: 0, to: 104, far },
       blink: { tapes: [video, second], from: 104, to: 208, far },
       plain: { tapes: pauses, from: 0, to: 104, far: t => t * strides.pause.step },
       pause: { tapes: pauses, from: 104, to: 416, far: stopping(strides.pause) },
       sit: { tapes: sits, from: 104, to: 520, far: stopping(strides.sit) },
-      cinematic: strides.cinematic && { tapes: cinema, from: 0, to: 312, far: stopping(strides.cinematic) },
     };
+    for (const { name, ...clip } of cinema) clips[name] = { ...clip, far: stopping(strides[name]) };
     const ENTER = 0.08;                            // the picture's empty edge in front of the whiskers
 
     let shape, W, H, w, h, gone, back, count, stopAt, stopAs, now, next, timer, crossing = false;
@@ -137,7 +141,7 @@
       gone = ENTER;                                // distance walked, in picture widths
       back = Math.random() < 0.5;                  // walking to the right
       const stops = [];                            // clips after which a stop would show the whole cat
-      stopAs = pick(stopsBy.filter(name => clips[name]));
+      stopAs = pick(stopsBy.map(kind => pick(kinds[kind].filter(name => clips[name]))).filter(Boolean));
       for (let n = 0; stopAs && n < 40; n++) {
         const at = ENTER + (clips.plain || clips.flick).far(n * 104) + clips[stopAs].far(100);      // by then it stands
         if (at > 0.82 && at < W / w + 0.08) stops.push(n);   // its tail and whiskers, in picture widths
@@ -200,20 +204,20 @@
       tape.addEventListener('error', no);
     });
     const have = tapes => Promise.all(tapes.map(ready)).then(() => true, () => false);
-    for (const tape of [video, second, ...pauses, ...sits, ...cinema]) tape.preload = 'auto';
-    Promise.all([[video, second], pauses, sits, cinema].map(have)).then(([side, pause, sit, show]) => {
+    const lots = [[video, second], pauses, sits, ...cinema.map(({ tapes }) => tapes)];
+    for (const tape of lots.flat()) tape.preload = 'auto';
+    Promise.all(lots.map(have)).then(([side, pause, sit, ...shown]) => {
       // Do without what isn't rendered. The pause brings a walk of its own, so it can do without the side view. Videos with
       // different steps were made before and after the walk was changed: don't join those.
       const fits = (a, b) => Math.abs(strides[a].step / strides[b].step - 1) < 0.05;
       if (pause && side && !fits('pause', 'walk'))
-        always && strides[always] && fits(always, 'pause') ? side = false : pause = false;
+        always && kinds[always].some(name => strides[name] && fits(name, 'pause')) ? side = false : pause = false;
       const joins = name => side ? fits(name, 'walk') : pause && fits(name, 'pause');
       if (!joins('sit')) sit = false;
-      if (!strides.cinematic || !joins('cinematic')) show = false;
       if (!side) { delete clips.flick; delete clips.blink; }
       if (!pause) { delete clips.plain; delete clips.pause; }
       if (!sit) delete clips.sit;
-      if (!show) delete clips.cinematic;
+      cinema.forEach(({ name }, i) => { if (!shown[i] || !joins(name)) delete clips[name]; });
       if (!side && !pause) return missing();
       const { videoWidth, videoHeight } = side ? video : pauses[0];
       shape = videoWidth / videoHeight;
