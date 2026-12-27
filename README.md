@@ -11,9 +11,9 @@ The script takes a plain sculpted cat and adds:
 - a face with more shape: whisker pads, cheeks, a pink nose and a calm mouth
 - a skeleton and a calm four-beat walk in its own footprints: each back paw lands in the print the front paw has just left,
   the hips swing over the leg that carries them, and the shoulder blades rise and fall
-- a pause: it slows down, stands, looks at you with a tilted head and a slow blink, and walks on
+- a pause: it slows down, stands, looks at you, tilts its head, blinks slowly, and walks on
 - a sit: it sits back over its planted hind feet while the front paws walk back after it, wraps its tail around itself, treads
-  and pats with its front paws, looks at you with its head tilted, and gets up again
+  and pats with its front paws, looks at you, tilts its head, blinks, and pushes itself up again with its thighs
 - a tail with moods: it ripples with each step, twitches with the ear, curls into a question mark for you, and taps
   its tip while the cat sits
 - 27,000 particle hairs with 20 children each, combed by body region and very short on the face

@@ -169,9 +169,10 @@ if QUICK:
                 name=f"{args.coat} cat, {SHOT}", total=len(QUICK_FRAMES), pid=os.getpid())
     SHOT, VIDEO = f"{SHOT}_{QUICK}", f"{VIDEO}_{QUICK}"
 # What the frames look like. Frames made with another look are never mixed into a video. Raise the version when a change to
-# the cat would show next to the videos made before it.
+# the cat would show next to the videos made before it. When only what it does in one clip changes, raise that clip's take.
+TAKE = dict(pause=2, sit=2)
 LOOK = dict(version=5, coat=args.coat, res=list(args.res), samples=args.samples, clean=args.clean, fur=args.fur, hairs=args.hairs,
-            cam=args.cam, **(dict(orbit=args.orbit) if args.cinematic else {}))
+            cam=args.cam, **(dict(orbit=args.orbit) if args.cinematic else dict(take=TAKE[SHOT.split("_")[0]]) if CLIP else {}))
 if max(args.stills, default=0) > TOTAL:
     stop(f"--stills: this video has frames 1 to {TOTAL}")
 
@@ -415,10 +416,9 @@ def pose_joints(phase, t=None, straight=False):
             A2 = add(r_ank, (-p["ahead"], -up))
             low = max(add(A2, rot(sub(uv(q), r_ank), flat))[1] for q in SOLE[kind])
             A2 = add(A2, (0, -0.5 * (low + math.hypot(low, 0.02))))
-            stand, lie = math.atan2(-18 - 11 * s, 5 - 6 * s), math.radians(sit.FOOT)
-            e0 = math.atan2(E[1] - A[1], E[0] - A[0])
-            ang = e0 + (stand - e0) * now["far"]
-            ang += (lie - ang) * now["heels"][side]
+            stands = math.atan2(-18 - 11 * s, 5 - 6 * s) - math.atan2(-18, 5) - math.radians(table(sit.HEEL, A2[1] - R[1], 0.3))
+            ang = math.atan2(E[1] - A[1], E[0] - A[0])
+            ang += (stands - ang) * now["far"]
             A = add(A, sub(A2, A), now["far"])
             E = add(A, (math.cos(ang), math.sin(ang)), length(sub(r_end, r_ank)))
             T = add(A, rot(sub(r_toe, r_ank), turn + (flat - turn) * now["far"]))
@@ -848,6 +848,23 @@ def fur_material():
     nt.links.new(mul.outputs["Value"], hsv.inputs["Value"])
     nt.links.new(col, hsv.inputs["Color"])
     nt.links.new(hsv.outputs["Color"], bs.inputs["Base Color"])
+    if args.sit:                                                  # see folds: there only the lower part of a hair is drawn
+        fold = nt.nodes.new("ShaderNodeUVMap")
+        fold.uv_map = "Fold"
+        xy = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(fold.outputs["UV"], xy.inputs["Vector"])
+        cut = nt.nodes.new("ShaderNodeMath")
+        cut.operation = "ADD"
+        nt.links.new(xy.outputs["X"], cut.inputs[0])
+        nt.links.new(info.outputs["Intercept"], cut.inputs[1])
+        gone = nt.nodes.new("ShaderNodeMath")
+        gone.operation, gone.inputs[1].default_value = "GREATER_THAN", 1.0
+        nt.links.new(cut.outputs["Value"], gone.inputs[0])
+        mix = nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(gone.outputs["Value"], mix.inputs["Fac"])
+        nt.links.new(bs.outputs["BSDF"], mix.inputs[1])
+        nt.links.new(nt.nodes.new("ShaderNodeBsdfTransparent").outputs["BSDF"], mix.inputs[2])
+        nt.links.new(mix.outputs["Shader"], nt.nodes["Material Output"].inputs["Surface"])
     return m
 
 
@@ -1788,37 +1805,40 @@ def smooth_creases(cat):
 
 
 def haunches(cat, frames):
-    """The folded hind legs: under the skin of each a muscle, an ellipsoid, grows as the cat sits down and swells the skin
-    into a round haunch (see bulge). While the cat walks it is a speck deep inside, so nothing changes."""
+    """The muscles of the hind legs (see sit.muscles): under the skin of each thigh and calf an ellipsoid that turns with the
+    bone, tightens and rests, and swells the skin (see bulge). Folded, the thigh is a round haunch. While the cat walks it is
+    a speck deep inside, so nothing changes."""
+    from mathutils import Matrix
     group = cat.vertex_groups.new(name="haunch")
     for v in cat.data.vertices:
         u, z = v.co.x / SM, v.co.z / SM
         w = smooth(0.2, 1.2, u) * smooth(1.2, 2.0, z) * (1 - smooth(5.0, 5.4, u)) * smooth(5.7, 4.9, z)     # not the spine
         if w > 0.001:
             group.add([v.index], w, "REPLACE")
-    (along, high, wide), (ahead, up, out) = sit.MUSCLE, sit.MUSCLE_AT
     for name, side in (("br", 1), ("bl", -1)):
-        ob = bpy.data.objects.new(f"Haunch.{name}", None)
-        bpy.context.scene.collection.objects.link(ob)
-        ob.rotation_mode = "XYZ"
-        for f, J in frames:
-            d = smooth(0.0, sit.GROWN, sit.state(f - CLIP_AT)["down"])
-            hip, knee = J[f"{name}_hip"], J[f"{name}_knee"]
-            way = knee - hip
-            tilt = min(math.atan2(way.z, -way.x), math.radians(sit.MUSCLE_TILT))
-            ob.location = hip + Vector((-math.cos(tilt), 0, math.sin(tilt))) * way.length / 2 + Vector((-ahead, 0, up)) * SM * d
-            ob.location.y = -side * out * SM
-            ob.rotation_euler = (0, tilt, 0)
-            ob.scale = [SM * max(0.01, s * d) for s in (along, wide, high)]
-            for what in ("location", "rotation_euler", "scale"):
-                ob.keyframe_insert(what, frame=f)
-        mod = cat.modifiers.new(ob.name, "NODES")
-        mod.node_group = bulge(ob, group.name)
+        for part, a, b in ("thigh", "hip", "knee"), ("calf", "hock", "knee"):
+            ob = bpy.data.objects.new(f"Muscle.{name}.{part}", None)
+            bpy.context.scene.collection.objects.link(ob)
+            ob.rotation_mode = "XYZ"
+            for f, J in frames:
+                along, high, wide, ahead, up, out = sit.muscles(f - CLIP_AT)[part]
+                start, end = J[f"{name}_{a}"], J[f"{name}_{b}"]
+                tilt = math.atan2(end.z - start.z, start.x - end.x)
+                ob.location = (start + end) / 2 + Matrix.Rotation(tilt, 3, "Y") @ Vector((-ahead, 0, up)) * SM
+                ob.location.y = (start.y + end.y) / 2 - side * (out - (HIND[a][2] + HIND[b][2]) / 2) * SM
+                ob.rotation_euler = (0, tilt, 0)
+                ob.scale = (SM * along, SM * wide, SM * high)
+                for what in ("location", "rotation_euler", "scale"):
+                    ob.keyframe_insert(what, frame=f)
+            mod = cat.modifiers.new(ob.name, "NODES")
+            mod.node_group = bulge(ob, group.name)
     mod = cat.modifiers.new("Settle", "SMOOTH")                                       # irons the folds
     mod.vertex_group, mod.iterations = group.name, sit.SETTLE
     for f, _ in frames:
         d = sit.state(f - CLIP_AT)["down"]
-        mod.factor = 0.5 * smooth(0.0, sit.GROWN, d) * (1 - 0.75 * smooth(0.75, 1.0, d))      # less once it sits: round again
+        shown = min(1.0, sit.muscles(f - CLIP_AT)["thigh"][0])
+        folded, open_ = smooth(0.0, sit.GROWN, d) * (1 - 0.75 * smooth(0.75, 1.0, d)), smooth(0.1, 1.0, shown) * (1 - smooth(0.4, 0.8, d))
+        mod.factor = 0.5 * max(folded, 0.7 * open_)                                  # less once it sits: round again
         mod.keyframe_insert("factor", frame=f)
 
 
@@ -1862,6 +1882,76 @@ def bulge(ob, group):
     nt.links.new(next(o for o in mix.outputs if o.type == "VECTOR"), moved.inputs["Position"])
     node("NodeGroupOutput", moved.outputs[0])
     return nt
+
+
+def folds(cat, frames):
+    """Where the skin folds up as the cat sits, its hairs would pile up, and those of skin that is tucked away would poke out
+    through the skin over it. This finds both, by how much smaller each patch has become and by a look straight up from it, and
+    writes it into the UV map "Fold": fur_material shortens the hairs by that much, and leaves the covered ones out."""
+    size = cat.data.attributes.new("spread", "FLOAT", "FACE").data
+    for f in cat.data.polygons:
+        size[f.index].value = f.area
+    nt = bpy.data.node_groups.new("Folds", "GeometryNodeTree")
+    nt.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    new, link = nt.nodes.new, nt.links.new
+
+    def named(name):
+        n = new("GeometryNodeInputNamedAttribute")
+        n.data_type, n.inputs["Name"].default_value = "FLOAT", name
+        return n.outputs["Attribute"]
+
+    def calc(operation, a, b):
+        n = new("ShaderNodeMath")
+        n.operation = operation
+        link(a, n.inputs[0])
+        link(b, n.inputs[1])
+        return n.outputs[0]
+
+    def store(geometry, name, kind, domain, value):
+        n = new("GeometryNodeStoreNamedAttribute")
+        n.data_type, n.domain = kind, domain
+        n.inputs["Name"].default_value = name
+        link(geometry, n.inputs["Geometry"])
+        link(value, next(i for i in n.inputs if i.name == "Value" and i.enabled))
+        return n.outputs["Geometry"]
+    amount = new("ShaderNodeValue").outputs[0]
+    for f, _ in frames:                                       # nothing in the walk, so the videos join
+        amount.default_value = smooth(0.05, 1.0, sit.muscles(f - CLIP_AT)["thigh"][0])
+        amount.keyframe_insert("default_value", frame=f)
+    small = new("ShaderNodeMapRange")
+    small.interpolation_type = "SMOOTHSTEP"
+    small.inputs["From Min"].default_value, small.inputs["From Max"].default_value = sit.FOLDED
+    link(calc("DIVIDE", new("GeometryNodeInputMeshFaceArea").outputs[0], named("spread")), small.inputs["Value"])
+    came = new("NodeGroupInput").outputs[0]
+    ray, start, up = new("GeometryNodeRaycast"), new("ShaderNodeVectorMath"), new("GeometryNodeInputNormal").outputs[0]
+    start.operation = "MULTIPLY_ADD"
+    start.inputs[1].default_value = (0.02 * SM,) * 3
+    link(up, start.inputs[0])
+    link(new("GeometryNodeInputPosition").outputs[0], start.inputs[2])
+    legs = new("GeometryNodeSeparateGeometry")                # the tail lies on the thigh, but it is no fold
+    link(came, legs.inputs[0])
+    link(named("haunch"), legs.inputs["Selection"])
+    link(legs.outputs[0], ray.inputs[0])
+    link(start.outputs[0], ray.inputs["Source Position"])
+    link(up, ray.inputs["Ray Direction"])
+    ray.inputs["Ray Length"].default_value = sit.COVERED[1] * SM
+    near = new("ShaderNodeMapRange")
+    near.interpolation_type = "SMOOTHSTEP"
+    near.inputs["From Min"].default_value, near.inputs["From Max"].default_value = (k * SM for k in reversed(sit.COVERED))
+    link(ray.outputs["Hit Distance"], near.inputs["Value"])
+    covered = calc("MULTIPLY", ray.outputs["Is Hit"], near.outputs["Result"])
+    small.inputs["To Max"].default_value = sit.SHORTER
+    soft = new("GeometryNodeBlurAttribute")
+    soft.data_type = "FLOAT"
+    link(calc("MAXIMUM", small.outputs["Result"], covered), next(i for i in soft.inputs if i.name == "Value" and i.enabled))
+    soft.inputs["Iterations"].default_value = 2
+    skin = store(came, "fold", "FLOAT", "POINT",
+                 calc("MULTIPLY", calc("MULTIPLY", next(o for o in soft.outputs if o.enabled), named("haunch")), amount))
+    pair = new("ShaderNodeCombineXYZ")
+    link(named("fold"), pair.inputs["X"])
+    link(store(skin, "Fold", "FLOAT2", "CORNER", pair.outputs[0]), new("NodeGroupOutput").inputs[0])
+    cat.modifiers.new("Folds", "NODES").node_group = nt
 
 
 def tail_turns(f):
@@ -2027,6 +2117,7 @@ def setup_scene(cat):
     sc.cycles.denoiser = "OPENIMAGEDENOISE"
     sc.cycles.denoising_prefilter = "FAST" if args.clean == "fast" or args.preview else "ACCURATE"
     sc.cycles.max_bounces = 4
+    sc.cycles.transparent_max_bounces = 32               # the shortened hairs of the sit lie many deep
     sc.render.use_persistent_data = True
     sc.view_settings.view_transform = "AgX"
     try:
@@ -2168,6 +2259,7 @@ def build():
     drive_rig(rig, frames)
     if args.sit:
         haunches(cat, frames)
+        folds(cat, frames)
     if args.fur:                                      # after the rig: hair grows on the cat as posed in frame 0
         add_fur(cat, sockets.union(*lids.values()))
     setup_scene(cat)
@@ -2336,7 +2428,8 @@ def borrow(sc):
     rendered with the same settings and the same fur: then their first frame looks the same as ours."""
     import numpy as np
     own = SHOT.split("_")[0]
-    others = [shot for shot in TWITCHES if shot != own and made_with(shot) == LOOK]
+    cat = lambda look: {k: v for k, v in (look or {}).items() if k != "take"}                    # what it does later is no matter
+    others = [shot for shot in TWITCHES if shot != own and cat(made_with(shot)) == cat(LOOK)]
     theirs = lambda shot, f: os.path.join(args.out, shot, "frame_%04d.png" % f)
     ready = lambda shot, f: os.path.exists(theirs(shot, f)) and whole(theirs(shot, f))
     others = [shot for shot in others if ready(shot, 1)]
@@ -2367,6 +2460,8 @@ def borrow(sc):
 
 def render_loop(sc):
     """Render every frame that is not there yet, and copy the ones that repeat."""
+    if made_with(SHOT, "pid") != os.getpid() and (made_with(SHOT, "now") or 0) >= STATUS["now"]:          # a newer note than ours
+        stop("This video is being rendered by another program too. That render goes on, this one ends here")
     keep = args.resume and STATUS["look"] == LOOK
     if args.resume and not keep:
         print("RENDER the frames already there were made with other settings, so this starts again")

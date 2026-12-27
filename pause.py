@@ -9,11 +9,11 @@ import gait
 from gait import LAND, LEAVE, SPEED, STRIDE, SWING, TRACK
 
 STAND = 0.8                                     # standing, the paws are further apart than when it walks (gait.TRACK)
-GLANCE = (98, 126, 186, 214)                    # the head turns to the viewer, stays, and turns back
-TILT = (126, 140, 168, 186)                     # it tilts to one side for a while
-BLINKS = [(134, 16, 8, 28), (215, 3, 1, 6)]     # a slow blink for you, a quick one as it looks away: first frame,
+GLANCE = (84, 110, 194, 218)                    # the head turns to the viewer, stays, and turns back
+TILT = (112, 126, 146, 160)                     # it tilts to one side for a while, eyes open
+BLINKS = [(163, 13, 6, 18), (221, 3, 1, 6)]     # a slow blink for you once the head is straight, a quick one as it looks away: first frame,
                                                 # then frames to close, rest and reopen
-LOOKS = [(60, 0, -4), (92, 0, 0), (130, 0, 0), (181, 0, 0), (216, 0, 0)]       # its eyes dart to you before the head turns, and away again
+LOOKS = [(60, 0, -4), (78, 0, 0), (116, 0, 0), (189, 0, 0), (223, 0, 0)]       # its eyes dart to you before the head turns, and away again
 TWITCH = [(84, 1)]                              # an ear flick just after it stops
 
 
@@ -31,7 +31,7 @@ def eased(a, b, t):
 class Stop:
     """A stretch of whole strides in which the cat comes to a stop and later walks on."""
 
-    def __init__(self, length, stop, start, last_step, first_step, stand, extra={}, back=lambda t: 0.0, go=None):
+    def __init__(self, length, stop, start, last_step, first_step, stand, extra={}, sooner={}, back=lambda t: 0.0, go=None):
         self.length = length
         self.stop, self.start = stop, start             # the picture slows down from full speed to standing, and speeds up again
         self.back, self.go = back, go or start          # the body does the same, but it can also move back in the picture, and set
@@ -39,6 +39,7 @@ class Stop:
         self.last, self.first = last_step, first_step   # no walking step begins in between (first_step: one per leg)
         self.stand = stand                              # where the paws stand, ahead of or behind the middle of their step
         self.extra = extra                              # steps on the spot: leg -> [(lift-off, landing, place, from the middle, size)]
+        self.sooner = sooner                            # a leg's first step after standing begins this much before its time in the walk
         self.steps = {leg: self.footprints(leg) for leg in gait.OFFSETS}
 
     def pace(self, t):
@@ -59,7 +60,7 @@ class Stop:
         k, here = gait.kind(leg), self.body(self.stop[1])
         lifts = [(i - gait.OFFSETS[leg]) * STRIDE for i in range(-2, self.length // STRIDE + 3)]
         lifts = [t for t in lifts if not self.last < t < self.first[leg]]
-        steps, place = [], None
+        steps, place, rested = [], None, False
         for t, after in zip(lifts, lifts[1:]):
             land, wide = t + SWING * STRIDE, TRACK
             rests = after - t > 1.5 * STRIDE
@@ -71,8 +72,9 @@ class Stop:
                     to = self.body(land) + LAND[k]
             else:                                                                   # starting: a full stride behind when it lifts
                 to = self.body(after) + LEAVE[k]
-            steps.append((t, land, place, (to, wide), min(1.0, max(0.0, to - (place or (-9,))[0]) / gait.LENGTH) ** 0.5))
-            place = to, wide
+            size = min(1.0, max(0.0, to - (place or (-9,))[0]) / gait.LENGTH) ** 0.5
+            steps.append((t - self.sooner.get(leg, 0) * rested, land, place, (to, wide), size))
+            place, rested = (to, wide), rests
             for t, land, to, wide, size in self.extra.get(leg, ()) if rests else ():
                 steps.append((t, land, place, (here + to, wide), size))
                 place = here + to, wide

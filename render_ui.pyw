@@ -88,10 +88,16 @@ def modified(path):
 
 
 def version():
-    """The number of the cat's present look (LOOK in rig_model.py). Videos made with another one do not match."""
+    """The number of the cat's present look, and those of the clips' takes (LOOK and TAKE in rig_model.py)."""
     with open(RIG, encoding="utf-8") as fh:
-        found = re.search(r"LOOK = dict\(version=(\d+)", fh.read())
-    return int(found[1]) if found else 0
+        text = fh.read()
+    found, takes = re.search(r"LOOK = dict\(version=(\d+)", text), re.search(r"^TAKE = dict\((.*)\)", text, re.M)
+    return int(found[1]) if found else 0, {k: int(n) for k, n in re.findall(r"(\w+)=(\d+)", takes[1] if takes else "")}
+
+
+def current(look, key, version):
+    """Was a video with this look made since the cat, or what it does in this clip, was last changed?"""
+    return (look.get("version"), look.get("take")) == (version[0], version[1].get(key))
 
 
 # ---------------------------------------------------------------- what is going on
@@ -144,7 +150,7 @@ def shot_file(v, orbit):
 
 def alike(a, b):
     """The same cat in the same picture? How big and how clean it is hardly shows on a stream."""
-    return all(a.get(k) == b.get(k) for k in {*a, *b} - {"clean", "res", "samples"})
+    return all(a.get(k) == b.get(k) for k in {*a, *b} - {"clean", "res", "samples", "take"})
 
 
 def weight(files):
@@ -167,8 +173,8 @@ def spare(version):
                 if not s["ready"]:
                     continue
                 files = [os.path.join(at, name) for name in os.listdir(at)]
-                lends = s["look"].get("version") == version and any(
-                    o["stage"] != "done" or not alike(o["look"], s["look"]) for o in walks.values())
+                lends = s["look"].get("version") == version[0] and any(
+                    o["stage"] != "done" or not alike(o["look"], s["look"]) or not current(o["look"], k, version) for k, o in walks.items())
                 videos = [os.path.join(folder(cat), shot_file(v, orbit) + end) for end in ("_alpha.webm", "_green.mp4")]
                 done = s["stage"] == "done" and all(modified(f) >= modified(s["frame"]) and os.path.getsize(f) for f in videos)
                 only = all(re.fullmatch(r"frame_\d{4}\.png", os.path.basename(f)) for f in files)
@@ -378,13 +384,13 @@ class Card(Box):
 
     def fits(self, s):
         """Was it made with the cat's present look, and at least the quality and size chosen in this window?"""
-        return s["look"].get("version") == self.app.version and s["look"].get("clean") in (self.app.clean.get(), "fine") and \
+        return current(s["look"], self.v["key"], self.app.version) and s["look"].get("clean") in (self.app.clean.get(), "fine") and \
             s["look"].get("res", [0])[0] >= PICTURE[self.app.size.get()][0][0]
 
     def kind(self, s=None):
         """What the main button would do."""
         s = s or self.state
-        if s["stage"] == "partial" and s["look"].get("version") == self.app.version:
+        if s["stage"] == "partial" and current(s["look"], self.v["key"], self.app.version):
             return "resume"
         return "encode" if s["stage"] == "unmade" else "render"
 
@@ -399,7 +405,7 @@ class Card(Box):
             text = says(s)
         elif stage == "done":
             text = f"Finished {clock(s['video'])}"
-            if s["look"].get("version") != app.version:
+            if not current(s["look"], self.v["key"], app.version):
                 text += ".  Made before the cat's last change"
             elif self.v["key"] in ("pause", "sit") and side["stage"] == "done" and not alike(s["look"], side["look"]):
                 text += ".  Doesn't match the side view, which it is joined to"
@@ -504,7 +510,7 @@ class App:
         self.queue = [j for j in was.get("queue", []) if sound(j)]
         self.hold = bool(self.queue)                                        # left over from last time: wait for a click
         self.proc = self.job = self.log = self.stopped = None
-        self.message, self.previews, self.columns, self.version, self.seen = "", [], 0, 0, None
+        self.message, self.previews, self.columns, self.version, self.seen = "", [], 0, (0, {}), None
 
         top = tk.Frame(root, bg=BG)
         top.pack(fill="x", padx=z(14), pady=(z(10), 0))
@@ -625,7 +631,7 @@ class App:
             return True
         made = [look(job["cat"], VIDEO[k], job["orbit"]) for k in others]
         return any(s["ready"] == s["total"] and (s["look"].get("version"), s["look"].get("clean"), size_of(s["look"])) ==
-                   (self.version, job["clean"], job["size"]) for s in made)
+                   (self.version[0], job["clean"], job["size"]) for s in made)
 
     def minutes(self, job, before=()):
         v, frames = VIDEO[job["key"]], VIDEO[job["key"]]["poses"]
