@@ -109,7 +109,7 @@ def glance(t):
 
 
 def tilt(t):
-    return there(*TILT, t)
+    return -0.7 * there(*TILT, t)                                # the near ear down, so the far one stays in sight
 
 
 def over(t):
@@ -243,7 +243,7 @@ def pose(t, marks, standing):
     nose_down = stood(NOSE) + (curve(NOSE_LIES, t) - stood(NOSE)) * down
     neck = rot(sub(flat(SPINE["headj"]), flat(SPINE["neck"])), neck_down + bob + 0.4 * bow)
     skull = rot(sub(flat(SPINE["nose"]), flat(SPINE["headj"])), nose_down + 1.6 * bob)
-    turn_neck, turn_head = (math.radians(k * glance(t) + curve(T, t)) for k, T in ((22.4, NECK_TURN), (56, NOSE_TURN)))
+    turn_neck, turn_head = (math.radians(k * glance(t) + curve(T, t)) for k, T in ((27, NECK_TURN), (68, NOSE_TURN)))
     aside = lambda v, a: (v[0] * math.cos(a), v[1], -v[0] * math.sin(a))                    # turned to the near side
 
     def tipped(v, k):                                           # and rolled around the line of the back

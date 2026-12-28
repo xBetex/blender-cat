@@ -27,7 +27,6 @@ THICK = 0.13
 LONG_FLAP, SHORT_FLAP = 2.4, 1.7                # at its ends, and at the near and the far side
 AT, ASIDE = -17.1, -0.7                         # where its middle stands: ahead of where the cat was at time 0, a little away from the viewer
 YAW = 7                                         # not quite square to the viewer
-HOLE = 2.5                                      # the handle holes are this high in it when it stands on its opening
 
 LEFT = 0.62, 226                                # only this much of the picture has something in it, while the cat isn't there and after this time
 SETTLED = 62                                    # by this frame of the video it lies still
@@ -63,9 +62,9 @@ WIGGLE = (147, 170, 6.5)                        # its rump goes from side to sid
 NECK = [(76, -0.36), (90, -0.60), (104, -0.50), (120, -0.62), (134, -0.58), (150, -0.58), (168, -0.55), (176, -0.30), (184, -0.55), (192, -1.0), (202, -1.5)]         # how far it is lowered (radians)
 NOSE = [(76, -0.24), (90, -0.40), (104, -0.72), (120, -1.0), (134, -0.90), (150, -0.24), (168, -0.18), (178, -0.05), (186, -0.45), (194, -0.7), (202, -1.3)]
 SNIFFS = (88, 138, 9)                           # its nose goes up and down as it sniffs: from, to, frames each
-TURNS_IN = [(194, 0), (224, 25)]                # in the box it turns toward the viewer
-NECK_TURN = [(228, 0), (240, 8), (256, 8), (266, 24), (408, 24), (424, 4)]      # and so do its neck
-HEAD_TURN = [(228, 0), (240, 12), (256, 12), (266, 40), (408, 40), (424, 4)]    # and its head
+TURNS_IN = [(194, 0), (224, 40)]                # in the box the whole cat turns toward the viewer
+NECK_TURN = [(228, 0), (240, 2), (256, 2), (266, 26), (408, 26), (424, 4)]      # and so do its neck
+HEAD_TURN = [(228, 0), (240, 3), (256, 3), (266, 28), (408, 28), (424, 4)]      # and its head, after a look to the side
 SITS = (194, 207)                               # hidden, it sits down in the box,
 SINKS = [(218, 4.9), (230, 4.9), (243, 2.25), (300, 2.25), (322, 0), (411, 0), (423, 4.9)]        # its head this far down: it hides, peeks, sits up and ducks
 AIR = dict(fore=(169, 174, 184, 189), hind=(176, 181, 193, 199))                # when its legs are in the air
@@ -77,7 +76,9 @@ TUCKED = (0.35, -1.1), (-0.05, -1.3)            # under the box: the neck from t
 DOWN_IN = (404, 424)                            # before the box turns over, the tail is laid down in it
 
 GLANCE = (256, 268, 408, 420)
-TILT = (338, 350, 368, 380)
+TILT = (338, 350, 368, 380)                     # it tilts its head for a while, with the near ear down: the far one stays in sight
+TILTS = 0.8                                     # this far, against the pause's
+TURNS_ALONG = (194, 208)                        # from here on, neck and head turn around themselves too when it looks aside (see turn_along in rig_model.py)
 BLINKS = [(141, 3, 1, 6), (250, 3, 1, 6), (383, 11, 6, 16)]
 LOOKS = [(60, 0, -4), (80, 0, -5), (118, 0, -6), (150, 0, 2), (200, 0, 0), (236, -3, 0), (254, 0, 0), (284, 3, 0), (292, 0, 0), (408, 0, 0), (640, 0, 0)]
 TWITCH = [(98, 1), (278, 1), (330, -1)]
@@ -218,7 +219,8 @@ def glance(t):
 
 
 def tilt(t):
-    return there(*TILT, t)
+    """How far the head is tilted (1 would be toward its far side, as in the pause)."""
+    return -TILTS * there(*TILT, t)
 
 
 def tail_time(t):

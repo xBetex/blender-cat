@@ -191,7 +191,7 @@ if QUICK:
     SHOT, VIDEO = f"{SHOT}_{QUICK}", f"{VIDEO}_{QUICK}"
 # What the frames look like. Frames made with another look are never mixed into a video. Raise the version when a change to
 # the cat would show next to the videos made before it. When only what it does in one clip changes, raise that clip's take.
-TAKE = dict(pause=2, sit=3, flop=1, box=1, run=1, mouse=1)
+TAKE = dict(pause=3, sit=4, flop=2, box=2, run=1, mouse=1)
 LOOK = dict(version=5, coat=None if args.mouse else args.coat, res=list(args.res), samples=args.samples, clean=args.clean, fur=args.fur, hairs=args.hairs,
             cam=args.cam, **(dict(orbit=args.orbit) if args.cinematic else dict(take=TAKE[SHOT.split("_")[0]]) if SHOT.split("_")[0] in TAKE else {}))
 WIDE = box.WIDE if args.box else 1                               # the box needs more floor ahead of the cat: the picture is this much wider
@@ -329,7 +329,7 @@ def ik2(root, target, l1, l2, pole):
 # ---------------------------------------------------------------- the walk, on this mesh
 THIGH = (math.radians(26), math.radians(8.0), math.radians(9))     # the thigh points forward: standing, more per unit the paw is
                                                 # ahead, and more in the air. A cat's hip turns through some 45 degrees
-GLANCE = (math.radians(22), math.radians(34))   # how far neck and head turn to look at the viewer
+GLANCE = (math.radians(27), math.radians(41))   # how far neck and head turn to look at the viewer
 TILT = math.radians(5), math.radians(14)        # and how far they tilt to one side as it does
 
 
@@ -2107,6 +2107,21 @@ def lay_down(cat, frames):
         m.show_viewport = True
 
 
+def turn_along(rig, J, t):
+    """How far neck and head have to turn around themselves when the cat looks aside (radians). Left alone, a bone that points up
+    only swings over: the back of the head would go on facing ahead and pull in the far ear, and the face would lean over."""
+    from mathutils import Matrix
+    look = J["nose"] - J["headj"]
+    side = Matrix.Rotation(math.atan2(-look.y, -look.x), 3, "Z") @ Vector((0, 1, 0))
+    out, much = {}, pause.ease(*box.TURNS_ALONG, t) * (t < box.HIDDEN[0]) if args.box else CLIP.glance(t)
+    for name, a, b in ("neck", "neck", "headj"), ("head", "headj", "nose"):
+        bone, way = rig.data.bones[name], (J[b] - J[a]).normalized()
+        now = (bone.tail_local - bone.head_local).rotation_difference(way) @ Vector((0, 1, 0))
+        want = side - way * side.dot(way)
+        out[name] = much * math.atan2(way.dot(now.cross(want)), now.dot(want))
+    return out
+
+
 def into_the_box(lies, frames):
     """Before the cat comes and while the box turns over with it, the cat waits far outside the picture. In between it moves over
     the floor, because this video's picture stands still."""
@@ -2143,12 +2158,14 @@ def drive_rig(rig, frames):
         for n, e in empties.items():
             e.location = J[n]
             e.keyframe_insert("location", frame=f)
-    for f, _ in frames:                                       # the points say where the back is, not how it rolls
+    for f, J in frames:                                       # the points say where the back is, not how it rolls
         t = f - CLIP_AT if CLIP and f >= CLIP_AT else None
         trunk = gait.body(phase_at(f), (0.0 if args.run else 1.0) if t is None else CLIP.STOP.pace(t))
         a, b = trunk["roll_back"], trunk["roll_front"]
         curious = CLIP.tilt(t) if t is not None else 0.0
-        for name, roll in dict(hips=a, loin=0.6 * a + 0.4 * b, chest=b, spine_front=b, neck=TILT[0] * curious, head=TILT[1] * curious).items():
+        along = turn_along(rig, J, t) if t is not None else dict(neck=0.0, head=0.0)
+        for name, roll in dict(hips=a, loin=0.6 * a + 0.4 * b, chest=b, spine_front=b, neck=TILT[0] * curious + along["neck"],
+                               head=TILT[1] * curious + along["head"]).items():
             pb = rig.pose.bones[name]
             pb.rotation_mode = "XYZ"
             pb.rotation_euler = (0, roll * (f > 0), 0)

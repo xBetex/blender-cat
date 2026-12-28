@@ -107,5 +107,5 @@ def glance(t):
 
 
 def tilt(t):
-    """How far the head is tilted, 0 to 1 toward its far side."""
-    return ease(*TILT[:2], t) - ease(*TILT[2:], t)
+    """How far the head is tilted, 0 to -1 toward its near side: so the far ear stays in sight."""
+    return -0.7 * (ease(*TILT[:2], t) - ease(*TILT[2:], t))

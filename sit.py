@@ -92,8 +92,8 @@ def glance(t):
 
 
 def tilt(t):
-    """How far the head is tilted, 0 to -1 toward its near side: the other way than in the pause."""
-    return -there(*TILT, t)
+    """How far the head is tilted, 0 to -1 toward its near side."""
+    return -0.5 * there(*TILT, t)
 
 
 def state(t):

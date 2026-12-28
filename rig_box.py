@@ -121,7 +121,7 @@ def paint(wide, high):
     return im
 
 
-def cardboard(name, picture=None, hole=False, edge=False):
+def cardboard(name, picture=None, edge=False):
     """Brown paper with fibres and specks, faint flutes under it, and what is printed on it."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
@@ -161,14 +161,6 @@ def cardboard(name, picture=None, hole=False, edge=False):
         im = node("ShaderNodeTexImage", {0: node("ShaderNodeUVMap", uv_map="print").outputs[0]}, image=picture, extension="CLIP")
         worn = node("ShaderNodeMath", {0: im.outputs[1], 1: between(noise((9, 9, 1), 4.0, 11.0), 0.30, 0.42, 0.72, 1.0)}, operation="MULTIPLY").outputs[0]
         colour = mix(worn, colour, im.outputs[0])
-    if hole:                                                    # a handle hole: dark, with round ends
-        x, y = node("ShaderNodeSeparateXYZ", {0: at}).outputs[:2]
-        side = node("ShaderNodeMath", {0: node("ShaderNodeMath", {0: x}, operation="ABSOLUTE").outputs[0], 1: 0.55}, operation="SUBTRACT")
-        side = node("ShaderNodeMath", {0: side.outputs[0], 1: 0.0}, operation="MAXIMUM").outputs[0]
-        up = node("ShaderNodeMath", {0: y, 1: box.HIGH / 2 - box.HOLE}, operation="SUBTRACT").outputs[0]
-        far = node("ShaderNodeMath", {0: node("ShaderNodeMath", {0: side, 1: 2.0}, operation="POWER").outputs[0],
-                                      1: node("ShaderNodeMath", {0: up, 1: 2.0}, operation="POWER").outputs[0]}, operation="ADD").outputs[0]
-        colour = mix(between(far, 0.36 ** 2, 0.40 ** 2, 1.0, 0.0), colour, (0.012, 0.008, 0.006, 1))
     nt.links.new(colour, bsdf.inputs["Base Color"])
     bsdf.inputs["Roughness"].default_value = 0.88
     bsdf.inputs["Specular IOR Level"].default_value = 0.25
@@ -196,7 +188,7 @@ def build(r):
         across = 1 if side == 0 else 0
         thin = f.calc_area() < 2.2 and max(e.calc_length() for e in f.edges) * box.THICK * 2.5 > f.calc_area()
         wall = abs(mid.z) < 0.3 and outside
-        f.material_index = 3 if thin else 1 if wall and side == 1 else 2 if wall and side == 0 else 0
+        f.material_index = 2 if thin else 1 if wall and side == 1 else 0
         for loop in f.loops:
             co = loop.vert.co
             loop[flat].uv = (co[across], co[1] if side == 2 else co.z) if not thin else (co[across] if abs(n[across]) < 0.5 else co.z, co.z)
@@ -209,7 +201,7 @@ def build(r):
     ob = bpy.data.objects.new("Box", me)
     bpy.context.scene.collection.objects.link(ob)
     picture = paint(1536, round(1536 * box.HIGH / box.LONG))
-    for mat in cardboard("Cardboard"), cardboard("Printed", picture), cardboard("Handle", hole=True), cardboard("Cut", edge=True):
+    for mat in cardboard("Cardboard"), cardboard("Printed", picture), cardboard("Cut", edge=True):
         me.materials.append(mat)
     ob.rotation_mode = "QUATERNION"
     L, D, H = box.LONG / 2, box.DEEP / 2, box.HIGH / 2
