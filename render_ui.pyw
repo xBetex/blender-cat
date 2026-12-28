@@ -49,6 +49,8 @@ VIDEOS = [                                          # poses: how many frames Ble
          play=[("Play", "v=pause"), ("Walk across", "walk=1&stop=look")], args=["--pause"]),
     dict(key="sit", name="Sit down", total=520, poses=520, file="cat_model_sit", still=295,
          play=[("Play", "v=sit"), ("Walk across", "walk=1&stop=sit")], args=["--sit"]),
+    dict(key="flop", name="Belly up", total=624, poses=613, file="cat_model_flop", still=383,
+         play=[("Play", "v=flop"), ("Walk across", "walk=1&stop=flop")], args=["--flop"]),
     dict(key="run", name="Run", total=240, poses=30, file="cat_model_run", still=8,
          play=[("Play", "v=run"), ("Chase", "walk=1&stop=chase")], args=["--run"]),
     dict(key="mouse", name="Mouse", total=438, poses=184, file="cat_model_mouse", still=240,
@@ -57,10 +59,10 @@ VIDEOS = [                                          # poses: how many frames Ble
          play=[("Play", "v=cinematic"), ("Walk across", "walk=1&stop=cinematic")], args=["--cinematic"]),
 ]
 VIDEO = {v["key"]: v for v in VIDEOS}
-COUNT = "eight"                                     # the videos of a cat, with the three cameras of its cinematic
+COUNT = "nine"                                      # the videos of a cat, with the three cameras of its cinematic
 MOUSE = (640, 360), 40, 2.8                         # one mouse for all cats, in one size: its picture is only a part of theirs. Seconds a frame
 ROUND_FRAMES = 416                                  # the camera that goes round and back takes longer
-WALKS, SHARED = ("loop", "pause", "sit"), 91        # these begin with the same walk, and take so many frames of it from each other
+WALKS, SHARED = ("loop", "pause", "sit", "flop"), 91        # these begin with the same walk, and take so many frames of it from each other
 SECONDS = dict(stream=dict(fast=3.3, fine=5.5), full=dict(fast=5.4, fine=9.7))     # a frame, until this computer has shown its own speed
 ENCODE_SECONDS = 60
 LIVE = ("building", "rendering", "encoding")
@@ -462,7 +464,7 @@ class Card(Box):
         elif good:
             wanted = picture(self.v["key"], app.size.get())[0]
             text = f"{made}" + (f", which covers {times(wanted)} too" if s["have"] and s["have"][0] > wanted[0] else "") + f".  Finished {clock(s['video'])}"
-            if self.v["key"] in ("pause", "sit") and side["stage"] == "done" and not alike(s["look"], side["look"]):
+            if self.v["key"] in ("pause", "sit", "flop") and side["stage"] == "done" and not alike(s["look"], side["look"]):
                 text += ".  Doesn't match the side view, which it is joined to"
         elif stage == "done":
             text = f"You have it in {made or 'an unknown size'}, from {clock(s['video'])}" + (", made before the cat's last change" if not new else "") + (

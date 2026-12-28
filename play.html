@@ -15,14 +15,15 @@
 <!-- Looping player for the Blender cat.
      ?v=cinematic plays the camera that swings in front of the cat; with &camera=back the one that goes round and comes
      back, with &camera=circle the one that circles it (without camera=: the first of these that is rendered).
-     ?v=pause plays the clip in which the cat stops, ?v=sit the one in which it sits down, ?v=run its run and ?v=mouse the
-     mouse it runs after. Default: the side view, or
+     ?v=pause plays the clip in which the cat stops, ?v=sit the one in which it sits down, ?v=flop the one in which it
+     rolls belly up, ?v=run its run and ?v=mouse the mouse it runs after. Default: the side view, or
      while that isn't rendered the clip in which the cat stops, which begins with the same walk.
      ?cat=gray, gray-tabby or ginger plays another cat, if its videos are rendered (default: the brown one).
      ?walk=1 lets the side view walk across the window now and then. Click the window to call it at once.
          &size=50   how tall its picture is, in % of the window
          &rest=20   the longest it stays away between two crossings, in seconds
-         &stop=look stop and look at you on every crossing; &stop=sit: sit down; &stop=cinematic: the camera leaves the
+         &stop=look stop and look at you on every crossing; &stop=sit: sit down; &stop=flop: sniff at the floor, lie down
+                    and roll belly up; &stop=cinematic: the camera leaves the
                     side view, with &camera=swing, back or circle always in that way; &stop=chase: a mouse comes by, and
                     the cat runs after it; &stop=no: just walk (without it: now and then, one of them)
          &on=scene  in OBS: cross only when the scene changes; &on=live: when the stream or virtual camera starts;
@@ -33,7 +34,7 @@
 <p hidden></p>
 <script>
   const q = new URLSearchParams(location.search);
-  const shot = ['cinematic', 'pause', 'sit', 'run', 'mouse'].includes(q.get('v')) ? q.get('v') : 'walk';
+  const shot = ['cinematic', 'pause', 'sit', 'flop', 'run', 'mouse'].includes(q.get('v')) ? q.get('v') : 'walk';
   const walk = shot === 'walk' && q.get('walk') === '1';
   const video = document.querySelector('video');
   const coat = (q.get('cat') || 'brown').toLowerCase(), cat = coat === 'brown' ? 'model' : coat;
@@ -71,7 +72,7 @@
   });
   if (!['brown', 'gray', 'gray-tabby', 'ginger'].includes(coat))
     say(`There is no cat called "${coat}". Choose brown, gray, gray-tabby or ginger: for example ?cat=gray`);
-  else if (walk) Promise.all(['walk', 'pause', 'sit', 'run', 'mouse', ...cameras.map(film)].map(measured)).then(stroll);
+  else if (walk) Promise.all(['walk', 'pause', 'sit', 'flop', 'run', 'mouse', ...cameras.map(film)].map(measured)).then(stroll);
   else play(...shots);
 
   // The cat walks in place in the videos, so its standing paws slide back by `step` of the picture's width per frame.
@@ -82,8 +83,8 @@
     const number = (name, or, low, high) => { const n = parseFloat(q.get(name));
                                               return isNaN(n) ? or : Math.min(high, Math.max(low, n)); };
     const size = number('size', 50, 5, 100) / 100, rest = number('rest', 20, 1, 86400);
-    const always = { look: 'pause', sit: 'sit', cinematic: 'cinematic', chase: 'chase' }[q.get('stop')];
-    const stopsBy = always ? [always] : q.get('stop') === 'no' ? [] : ['pause', 'sit', 'cinematic'];
+    const always = { look: 'pause', sit: 'sit', flop: 'flop', cinematic: 'cinematic', chase: 'chase' }[q.get('stop')];
+    const stopsBy = always ? [always] : q.get('stop') === 'no' ? [] : ['pause', 'sit', 'flop', 'cinematic'];
     const pick = list => list[Math.floor(Math.random() * list.length)];
     const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
     video.hidden = true;
@@ -98,11 +99,11 @@
     video.src = file('walk');
     const second = video.cloneNode();
     const tape = name => Object.assign(video.cloneNode(), { src: file(name) });
-    const pauses = [tape('pause'), tape('pause')], sits = [tape('sit')];
+    const pauses = [tape('pause'), tape('pause')], sits = [tape('sit')], flops = strides.flop ? [tape('flop')] : [];
     strides.cinematic_swing ??= strides.cinematic;                         // what older notes call it
     const cinema = cameras.filter(name => strides['cinematic_' + name])    // older videos don't begin and end at the side view
       .map(name => ({ name: 'cinematic_' + name, tapes: [tape(film(name))], from: 0, to: name === 'back' ? 416 : 312 }));
-    const kinds = { pause: ['pause'], sit: ['sit'], cinematic: cinema.map(({ name }) => name) };
+    const kinds = { pause: ['pause'], sit: ['sit'], flop: ['flop'], cinematic: cinema.map(({ name }) => name) };
     const clips = {
       flick: { tapes: [video, second], from: 0, to: 104, far },
       blink: { tapes: [video, second], from: 104, to: 208, far },
@@ -110,6 +111,7 @@
       pause: { tapes: pauses, from: 104, to: 416, far: stopping(strides.pause) },
       sit: { tapes: sits, from: 104, to: 520, far: stopping(strides.sit) },
     };
+    if (strides.flop) clips.flop = { tapes: flops, from: 104, to: 624, far: stopping(strides.flop) };
     for (const { name, ...clip } of cinema) clips[name] = { ...clip, far: stopping(strides[name]) };
     const ENTER = 0.08;                            // the picture's empty edge in front of the whiskers
     const CHASES = 0.2;                            // how often it is a chase instead
@@ -274,10 +276,10 @@
       tape.addEventListener('error', no);
     });
     const have = tapes => Promise.all(tapes.map(ready)).then(() => true, () => false);
-    const lots = [[video, second], pauses, sits, ...cinema.map(({ tapes }) => tapes)];
+    const lots = [[video, second], pauses, sits, flops, ...cinema.map(({ tapes }) => tapes)];
     for (const tape of [...lots.flat(), ...hunt ? [hunt.mouse, hunt.cat] : []]) tape.preload = 'auto';
     const prey = hunt && have([hunt.mouse, hunt.cat]);
-    Promise.all(lots.map(have)).then(async ([side, pause, sit, ...shown]) => {
+    Promise.all(lots.map(have)).then(async ([side, pause, sit, flop, ...shown]) => {
       // Do without what isn't rendered. The pause brings a walk of its own, so it can do without the side view. Videos with
       // different steps were made before and after the walk was changed: don't join those.
       const fits = (a, b) => Math.abs(strides[a].step / strides[b].step - 1) < 0.05;
@@ -288,6 +290,7 @@
       if (!side) { delete clips.flick; delete clips.blink; }
       if (!pause) { delete clips.plain; delete clips.pause; }
       if (!sit) delete clips.sit;
+      if (!flop || !flops.length || !joins('flop')) delete clips.flop;
       cinema.forEach(({ name }, i) => { if (!shown[i] || !joins(name)) delete clips[name]; });
       if (!side && !pause) return missing();
       const { videoWidth, videoHeight } = side ? video : pauses[0];
