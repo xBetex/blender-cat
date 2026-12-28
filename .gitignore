@@ -14,8 +14,9 @@ renders/
 *.mtl
 *.stl
 *.glb
-# the box is free to share
+# the box and the ball of yarn are free to share
 !box_model/*.glb
+!yarn_model/yarn_ball.glb
 *.webm
 *.mp4
 

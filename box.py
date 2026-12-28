@@ -68,6 +68,8 @@ HEAD_TURN = [(228, 0), (240, 3), (256, 3), (266, 28), (408, 28), (424, 4)]      
 SITS = (194, 207)                               # hidden, it sits down in the box,
 SINKS = [(218, 4.9), (230, 4.9), (243, 2.25), (300, 2.25), (322, 0), (411, 0), (423, 4.9)]        # its head this far down: it hides, peeks, sits up and ducks
 AIR = dict(fore=(169, 174, 184, 189), hind=(176, 181, 193, 199))                # when its legs are in the air
+REACHES = dict(fore=(180, 187), hind=(178, 185))                # the front ones go from TUCK to REACH, the hind ones back
+ON_BOX = 0.4, 180, 194                          # the box has a floor of its own: so much higher are its paws then
 LANDING = dict(FR=0.5, FL=-0.2, BR=2.0, BL=1.6)                 # where its paws come down in the box, ahead of standing
 TUCK = dict(fore=((-44, 0), (80, 0), (58, 0), (44, 0)), hind=((88, 3), (-66, 0), (70, 0), (60, 0)))     # their bones: 0 down, + forward; and outward
 REACH = dict(fore=((2, 0), (40, 0), (26, 0), (52, 0)), hind=((-8, 2), (-58, 0), (-34, 0), (-72, 0)))    # the front ones reach out, the hind ones push off
@@ -341,13 +343,13 @@ def crouched(t, marks, under):
         top = (front if kind == "fore" else rear)(flat(L[names[0]]))
         # on the floor: the paw is where it was put, and the leg folds or stretches to reach it
         high, turn, arc = gait.paw(kind, p)
-        high += 0.4 * ease(180, 194, t) * (not under)               # the box has a floor of its own
+        high += ON_BOX[0] * ease(*ON_BOX[1:], t) * (not under) + p.get("up", 0.0)
         ankle, toe, pad = flat(L["ankle"]), flat(L["toe"]), flat(SOLE[kind][0])
         floor = (pad[0] - p["ahead"], -high)
         A, T = (add(floor, rot(sub(q, pad), turn)) for q in (ankle, toe))
         down = -(front_up if kind == "fore" else rear_up)
         if kind == "fore":
-            hang = 0.21 * p["ahead"] + 0.36 * max(0.0, down)
+            hang = 0.21 * p["ahead"] + 0.36 * max(0.0, down) + p.get("curl", 0.0)
             E = add(A, rot(sub(flat(L["wrist"]), ankle), hang))
             M = joint(top, E, size[0], size[1], -1)
         else:
@@ -356,7 +358,7 @@ def crouched(t, marks, under):
             M = joint(top, E, size[0], size[1], 1)
         pts = top, M, E, A, T
         ways = [(angle(sub(b, a)), 0.0) for a, b in zip(pts, pts[1:])]
-        early = ease(180, 187, t) if kind == "fore" else 1 - ease(178, 185, t)
+        early = ease(*REACHES[kind], t) if kind == "fore" else 1 - ease(*REACHES[kind], t)
         free = mixed((1 - early, TUCK[kind]), (early, REACH[kind]))
         free = [(a + (6 if side > 0 else -5), o) for a, o in free]
         ways = [(b + ((a - b + 180) % 360 - 180) * (1 - air), o * air) for (a, _), (b, o) in zip(ways, free)]           # the short way round

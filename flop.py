@@ -47,6 +47,9 @@ ON_BACK = (252, 284, 342, 368)                  # and then come the paws up in t
 BATS = [("FR", 278, 300), ("FL", 296, 318), ("FR", 314, 336)]       # the front paws bat at the air
 LANDS = (218, 225, 281, 370)                    # moments when it has dropped: the legs go on a little and swing back
 
+HEAD_LIES = (196, 216, 384, 402)                # from .. to: the head follows its own tables below
+WAGS, TAIL_LIES = (204, 244, 372, 396), (182, 212, 394, 418)          # the lying tail sweeps the floor; and it lies on it
+
 DROP = 2.45                                     # how far the crouching body goes down
 BOW = 13                                        # how far the shoulders sink to let the nose reach the floor
 LEVEL = 4                                       # and on its back, so that shoulders and rump both touch it
@@ -199,6 +202,20 @@ def mixed(*weighted):
     return [tuple(sum(w * p[i][k] for w, p in weighted) for k in (0, 1)) for i in range(4)]
 
 
+def hanging(leg, kind, side, t, loose, up, long, swing):
+    """The directions of a leg's bones while it is off the floor."""
+    free = mixed((1 - loose, TUCK[kind]), (loose * (1 - up) * (1 - long), SIDE[kind]), (loose * (1 - up) * long, LONG[kind]), (loose * up, BACK[kind]))
+    under = (1 - loose) * (side < 0)                            # the far legs, which it rolls over, fold away toward the middle
+    free = [(a, o - k * under) for (a, o), k in zip(free, (34, 38, 30, 16) if kind == "hind" else (16, 22, 18, 10))]
+    free = [(a + da * loose * (0.5 + 0.5 * up), o + do * up) for (a, o), (da, do) in zip(free, OTHER.get(leg, ((0, 0),) * 4))]
+    lag = swing * loose * (1.0 if side > 0 else 0.6)
+    if kind == "fore":
+        s, kneads = swipe(leg, t), 9 * up * math.sin(t * 2 * math.pi / 31 + (0 if side > 0 else 2.2))
+        return [(a + k * s + (kneads + lag) * m, o) for (a, o), k, m in zip(free, (46, -40, 48, 74), (1, -1, 1.5, 1.5))]
+    kicks = 7 * up * math.sin(t * 2 * math.pi / 43 + (1 if side > 0 else 3.4))
+    return [(a + (kicks + lag) * m, o + 0.6 * kicks * w) for (a, o), m, w in zip(free, (1, -1.4, 1.3, 1.3), (1, 0, 0, 0))]
+
+
 def pose(t, marks, standing):
     """Every joint at time t, as (ahead -, up, to the near side), within the cat. standing: the same from the walk (rig_model.py)."""
     FORE, HIND, SPINE, SOLE, LINE = (marks[k] for k in ("FORE", "HIND", "SPINE", "SOLE", "TAIL"))
@@ -208,7 +225,7 @@ def pose(t, marks, standing):
         return standing
     sniff, low_front, low = there(*SNIFF, t), curve(FRONT, t), curve(REAR, t)
     loose, up, long = there(*LOOSE, t), there(*ON_BACK, t), there(*STRETCH, t)
-    down = there(196, 216, 384, 402, t)                         # the head's own tables take over
+    down = there(*HEAD_LIES, t)                                 # the head's own tables take over
     drop = marks["BODY_DROP"] + DROP * low
     bob = 0.03 * sniff * math.sin(t * 2 * math.pi / 11)
     hub = flat(HIND["hip"])
@@ -275,17 +292,7 @@ def pose(t, marks, standing):
         pts = root, M, E, A, T
         ways = [(angle(sub(b, a)), 0.0) for a, b in zip(pts, pts[1:])]
         # in the air: every bone hangs its own way
-        free = mixed((1 - loose, TUCK[kind]), (loose * (1 - up) * (1 - long), SIDE[kind]), (loose * (1 - up) * long, LONG[kind]), (loose * up, BACK[kind]))
-        under = (1 - loose) * (side < 0)                        # the far legs, which it rolls over, fold away toward the middle
-        free = [(a, o - k * under) for (a, o), k in zip(free, (34, 38, 30, 16) if kind == "hind" else (16, 22, 18, 10))]
-        free = [(a + da * loose * (0.5 + 0.5 * up), o + do * up) for (a, o), (da, do) in zip(free, OTHER.get(leg, ((0, 0),) * 4))]
-        lag = swing * loose * (1.0 if side > 0 else 0.6)
-        if kind == "fore":
-            s, kneads = swipe(leg, t), 9 * up * math.sin(t * 2 * math.pi / 31 + (0 if side > 0 else 2.2))
-            free = [(a + k * s + (kneads + lag) * m, o) for (a, o), k, m in zip(free, (46, -40, 48, 74), (1, -1, 1.5, 1.5))]
-        else:
-            kicks = 7 * up * math.sin(t * 2 * math.pi / 43 + (1 if side > 0 else 3.4))
-            free = [(a + (kicks + lag) * m, o + 0.6 * kicks * w) for (a, o), m, w in zip(free, (1, -1.4, 1.3, 1.3), (1, 0, 0, 0))]
+        free = hanging(leg, kind, side, t, loose, up, long, swing)
         ways = [(b + ((a - b + 180) % 360 - 180) * (1 - limp), o * limp) for (a, _), (b, o) in zip(ways, free)]         # the short way round
         at, x, found = root, L[names[0]][2], {names[0]: (root, L[names[0]][2])}
         stand = {j: L[j][2] + (p["wide"] + arc - L["ankle"][2]) * dict(elbow=0.35, wrist=0.88, knee=0.3, hock=0.75).get(j, 1.0) for j in names[1:]}
@@ -312,13 +319,13 @@ def pose(t, marks, standing):
         goal = 0.30 + (1.0 - 0.7 * ease(0, 0.5, s)) * 0.5 * (1 - ease(0, 0.4, s))
         fall = math.asin(max(-0.75, min(0.6, (goal - height) / l * (0.45 + 0.55 * s))))
         lift = math.radians(34) * ease(0.6, 1.0, s) * max(0.0, math.sin(t * 2 * math.pi / 45)) ** 2
-        wag = (math.radians(46 * s + 20 * s * s * math.sin(t * 2 * math.pi / 45 - 0.8)) + 0.5 * yaws["hind"]) * there(204, 244, 372, 396, t)
+        wag = (math.radians(46 * s + 20 * s * s * math.sin(t * 2 * math.pi / 45 - 0.8)) + 0.5 * yaws["hind"]) * there(*WAGS, t)
         world = (math.cos(fall + lift) * math.cos(wag), -math.cos(fall + lift) * math.sin(wag), math.sin(fall + lift))        # back, away from you, up
         x, y, z = (sum(m[r][c] * world[r] for r in range(3)) for c in range(3))
         at, done = (at[0] + x * l, at[1] - z * l, at[2] - y * l), done + l
         out[f"tail{i + 1}"] = at
     found = {k: (u, -v, x) for k, (u, v, x) in out.items()}
-    tails, laid = there(182, 212, 394, 418, t), dict(found)
+    tails, laid = there(*TAIL_LIES, t), dict(found)
     for k, new in found.items():
         found[k] = tuple(o + (q - o) * blend for o, q in zip(standing[k], new))
     for i, l in enumerate(seg):                                 # piece by piece it swings from one curve to the other

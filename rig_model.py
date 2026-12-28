@@ -1,5 +1,5 @@
 """Rig a sculpted cat model (see model/README.md) and let it walk (gait.py), stop (pause.py), sit (sit.py),
-roll belly up (flop.py), leap into a box (box.py, rig_box.py) and run (run.py) after a mouse (mouse.py, rig_mouse.py).
+roll belly up (flop.py), leap into a box (box.py, rig_box.py), play with a ball of yarn (yarn.py, rig_yarn.py) and run (run.py) after a mouse (mouse.py, rig_mouse.py).
 
     blender -b --python rig_model.py -- --render                 side view, 208 frames and its two videos
     blender -b --python rig_model.py -- --cinematic --render     moving camera, 312 frames and its two videos
@@ -7,6 +7,7 @@ roll belly up (flop.py), leap into a box (box.py, rig_box.py) and run (run.py) a
     blender -b --python rig_model.py -- --sit --render           side view with a sit-down, 520 frames
     blender -b --python rig_model.py -- --flop --render          side view in which it sniffs, lies down and rolls, 624 frames
     blender -b --python rig_model.py -- --box --render           a box drops in, and the cat walks off with it, 832 frames, a wider picture
+    blender -b --python rig_model.py -- --yarn --render          a ball of yarn rolls in to play with, 556 frames, a wider picture
     blender -b --python rig_model.py -- --run --render           side view of its run, 240 frames at 60 a second
     blender -b --python rig_model.py -- --mouse --render --res 640x360 --samples 40         the mouse, 438 frames at 60 a second
     blender -b --python rig_model.py -- --stills 1,14,27,40      single pictures
@@ -39,7 +40,7 @@ import time
 import traceback
 
 import bpy
-from mathutils import Quaternion, Vector
+from mathutils import Euler, Matrix, Quaternion, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -51,9 +52,11 @@ import flop  # noqa: E402
 import pause  # noqa: E402
 import rig_box  # noqa: E402
 import rig_mouse  # noqa: E402
+import rig_yarn  # noqa: E402
 import run  # noqa: E402
 import sit  # noqa: E402
 import tail  # noqa: E402
+import yarn  # noqa: E402
 
 MODEL = os.path.join(HERE, "model")
 MODEL_VERTS = 35290         # the landmarks below were measured on this one mesh
@@ -118,6 +121,8 @@ ap.add_argument("--flop", action="store_true",
                 help="side view for play.html?walk=1: one plain walk loop, then five in which the cat sniffs, lies down and rolls belly up")
 ap.add_argument("--box", action="store_true",
                 help="for play.html?walk=1: a box drops in, the cat leaps into it, looks out, and walks off with it on its back; a wider picture")
+ap.add_argument("--yarn", action="store_true",
+                help="for play.html?walk=1: a ball of yarn rolls in, the cat pounces and plays with it, and runs after it; a wider picture")
 ap.add_argument("--run", action="store_true",
                 help="side view for play.html?walk=1: the cat gallops, after the mouse (see run.py); 60 frames a second")
 ap.add_argument("--mouse", action="store_true",
@@ -154,15 +159,18 @@ STRIDE_FRAMES = gait.STRIDE
 CYCLES = 2
 FUR_LEN = 0.0165            # longest body fur, metres
 WALK = STRIDE_FRAMES * CYCLES                                    # one walk loop
-if args.cinematic + args.pause + args.sit + args.flop + args.box + args.run + args.mouse > 1:
-    stop("--cinematic, --pause, --sit, --flop, --box, --run and --mouse are different videos: choose one")
+if args.cinematic + args.pause + args.sit + args.flop + args.box + args.yarn + args.run + args.mouse > 1:
+    stop("--cinematic, --pause, --sit, --flop, --box, --yarn, --run and --mouse are different videos: choose one")
 if args.preview + args.pictures + (args.render or args.encode_only) > 1:
     stop("--preview, --pictures and --render are different jobs: choose one")
 SHOT = "cinematic" if args.cinematic else "pause" if args.pause else "sit" if args.sit else "flop" if args.flop else \
-    "box" if args.box else "run" if args.run else "mouse" if args.mouse else "loop"                            # frame folder
-TOTAL = 8 * run.STRIDE if args.run else mouse.TOTAL if args.mouse else WALK * dict(loop=2, cinematic=4 if args.orbit == "back" else 3, pause=4, sit=5, flop=6, box=8)[SHOT]      # whole walk loops, so every video loops
-CLIP = dict(pause=pause, sit=sit, flop=flop, box=box).get(SHOT)                      # the clip in which the cat stops, if there is one,
+    "box" if args.box else "yarn" if args.yarn else "run" if args.run else "mouse" if args.mouse else "loop"                            # frame folder
+TOTAL = 8 * run.STRIDE if args.run else mouse.TOTAL if args.mouse else yarn.ALONE + yarn.LENGTH if args.yarn else WALK * dict(loop=2, cinematic=4 if args.orbit == "back" else 3, pause=4, sit=5, flop=6, box=8)[SHOT]      # whole walk loops, so every video loops
+CLIP = dict(pause=pause, sit=sit, flop=flop, box=box, yarn=yarn).get(SHOT)                      # the clip in which the cat stops, if there is one,
 CLIP_AT = WALK + 1                                               # and the frame where it takes over from the walk
+LOOSE = args.flop or args.box or args.yarn                       # clips in which all four legs may leave the floor
+ROLL = flop if args.flop else yarn.hug if args.yarn else None    # who says how the lying cat is turned over
+SPOTS = {}                                                       # where the ball of yarn is, by frame
 # Blinks: first frame, then frames to close, rest and reopen. The side view's slow one falls in its second walk loop, so
 # the first can be reused around it (see twins). The cinematic's comes when the camera is in front of the cat.
 BLINKS = [] if args.run or args.mouse else ([(CLIP_AT + first, *rest) for first, *rest in CLIP.BLINKS] if CLIP else [(WALK + 20, 22, 12, 34)] if SHOT == "loop" else
@@ -172,7 +180,7 @@ BLINKS = [] if args.run or args.mouse else ([(CLIP_AT + first, *rest) for first,
 # moment whose twin in the second loop is inside the blink, so no extra frame has to be rendered for it.
 TWITCHES = dict(loop=[(48, 1)], pause=[(CLIP_AT + t, side) for t, side in pause.TWITCH],
                 sit=[(CLIP_AT + t, side) for t, side in sit.TWITCH], flop=[(CLIP_AT + t, side) for t, side in flop.TWITCH],
-                box=[(CLIP_AT + t, side) for t, side in box.TWITCH])
+                box=[(CLIP_AT + t, side) for t, side in box.TWITCH], yarn=[(CLIP_AT + t, side) for t, side in yarn.TWITCH])
 TWITCH = [(18, 1), (206, -1)] if args.cinematic else TWITCHES.get(SHOT, [])
 FLICK = (0, .3, .85, 1, .72, .38, .22, .42, .52, .4, .25, .13, .05, 0)          # one flick and a smaller echo, per frame
 VIDEO = "cat_model_" + ("walk" if SHOT == "loop" else SHOT)
@@ -183,7 +191,7 @@ if args.frames:
     SHOT, VIDEO = SHOT + "_test", VIDEO + "_test"
 QUICK = "preview" if args.preview else "pictures" if args.pictures else ""
 QUICK_FRAMES = (range(1, LAST + 1, 2) if args.preview else
-                dict(loop=(14, 40, 66, 150), pause=(27, 180, 245, 330), sit=(27, 222, 290, 322), flop=(210, 275, 330, 400), box=(217, 285, 455, 690), run=(1, 8, 14, 24), mouse=(185, 240, 262, 331)).get(
+                dict(loop=(14, 40, 66, 150), pause=(27, 180, 245, 330), sit=(27, 222, 290, 322), flop=(210, 275, 330, 400), box=(217, 285, 455, 690), yarn=(228, 250, 325, 400), run=(1, 8, 14, 24), mouse=(185, 240, 262, 331)).get(
                     SHOT, [round(TOTAL * at) for at in (0.02, 0.25, 0.4, 0.55)]))
 if QUICK:
     NOTE = dict(shot=SHOT.split("_")[0], orbit=args.orbit if args.cinematic else None, coat=args.coat, kind=QUICK,
@@ -191,10 +199,10 @@ if QUICK:
     SHOT, VIDEO = f"{SHOT}_{QUICK}", f"{VIDEO}_{QUICK}"
 # What the frames look like. Frames made with another look are never mixed into a video. Raise the version when a change to
 # the cat would show next to the videos made before it. When only what it does in one clip changes, raise that clip's take.
-TAKE = dict(pause=3, sit=4, flop=2, box=2, run=1, mouse=1)
+TAKE = dict(pause=3, sit=4, flop=2, box=2, yarn=1, run=1, mouse=1)
 LOOK = dict(version=5, coat=None if args.mouse else args.coat, res=list(args.res), samples=args.samples, clean=args.clean, fur=args.fur, hairs=args.hairs,
             cam=args.cam, **(dict(orbit=args.orbit) if args.cinematic else dict(take=TAKE[SHOT.split("_")[0]]) if SHOT.split("_")[0] in TAKE else {}))
-WIDE = box.WIDE if args.box else 1                               # the box needs more floor ahead of the cat: the picture is this much wider
+WIDE = CLIP.WIDE if args.box or args.yarn else 1                               # the box needs more floor ahead of the cat: the picture is this much wider
 PICTURE = round(args.res[0] * WIDE / 2) * 2, args.res[1]
 if max(args.stills, default=0) > TOTAL:
     stop(f"--stills: this video has frames 1 to {TOTAL}")
@@ -474,7 +482,7 @@ def pose_joints(phase, t=None, straight=False):
     J["tail0"] = (at, x)
     for i, L in enumerate(seg):
         s = (done + L / 2) / sum(seg)
-        up, side = (math.radians(a) for a in tail.angles(s, phase / (2 * math.pi) * STRIDE_FRAMES, None if now else (flop if args.flop else box).tail_time(t) if (args.flop or args.box) and t is not None else t, pace))
+        up, side = (math.radians(a) for a in tail.angles(s, phase / (2 * math.pi) * STRIDE_FRAMES, None if now else CLIP.tail_time(t) if t is not None and hasattr(CLIP, "tail_time") else t, pace))
         if now:                                               # down to the floor and around the near side, without twisting
             drop, wrap, tap = sit.tail(s, t)
             rest = W3(*TAIL[i + 1]) - W3(*TAIL[i])
@@ -506,6 +514,8 @@ def pose_joints(phase, t=None, straight=False):
         out = flop.pose(t, globals(), out)
     if args.box and t is not None and CLIP is box:
         out = box.pose(t, globals(), out, seated())
+    if args.yarn and t is not None:
+        out = yarn.pose(t, globals(), out)
     return {k: W3(*at) for k, at in out.items()}
 
 
@@ -1412,10 +1422,12 @@ def eye_state(f):
         return 0.0, 0.0, eyes.WIDE, *eyes.ALERT                # all on the mouse
     clip = bool(CLIP and f >= CLIP_AT)
     t = f - CLIP_AT if clip else max(0, f - 1) % WALK
+    if args.yarn and clip and t > yarn.LOOP:                  # the run repeats
+        t = yarn.LOOP + (t - yarn.LOOP) % (run.STRIDE // 2)
     glance = CLIP.glance(t) if clip else 0.0
     side, up = eyes.gaze(t, lambda s: head_turn(s, clip and 0 <= s < CLIP.STOP.length), eyes.looks(WALK, CLIP if clip else None))
     look = [CLIP_AT + g for g in CLIP.GLANCE] if clip else None
-    return side, up, eyes.pupil(t, WALK, glance), *eyes.lids(f, BLINKS, up, look)
+    return side, up, eyes.pupil(t, WALK, CLIP.keen(t) if clip and args.yarn else glance), *eyes.lids(f, BLINKS, up, look)
 
 
 def lid_material():
@@ -1848,14 +1860,14 @@ def smooth_creases(cat):
     for v in cat.data.vertices:
         u, z = v.co.x / SM, v.co.z / SM
         w = smooth(0.0, 1.5, u) * smooth(1.6, 2.6, z) * (1 - smooth(5.0, 5.4, u))
-        if args.run or args.flop or args.box:
+        if args.run or LOOSE:
             w = max(w, smooth(0.6, -0.4, u) * smooth(-3.6, -2.9, u) * smooth(1.6, 2.6, z) * smooth(5.4, 4.4, z))
         if w > 0.001:
             group.add([v.index], w, "REPLACE")
     mod = cat.modifiers.new("Creases", "CORRECTIVE_SMOOTH")
     mod.vertex_group, mod.iterations, mod.smooth_type = group.name, sit.SMOOTH, "LENGTH_WEIGHTED"
     for f in range(TOTAL + 2):
-        mod.factor = 0.5 * (f > 0) if args.run else 0.5 * CLIP.folded(f - CLIP_AT) if args.flop or args.box else 0.5 * sit.state(f - CLIP_AT)["down"]
+        mod.factor = 0.5 * (f > 0) if args.run else 0.5 * CLIP.folded(f - CLIP_AT) if LOOSE else 0.5 * sit.state(f - CLIP_AT)["down"]
         mod.keyframe_insert("factor", frame=f)
 
 
@@ -1875,7 +1887,7 @@ def haunches(cat, frames):
         if args.sit:
             return sit.muscles(f - CLIP_AT)
         a, b = (J[f"{leg}_{k}"] - J[f"{leg}_knee"] for k in ("hip", "hock"))
-        shown = CLIP.folded(f - CLIP_AT) if args.flop or args.box else float(f > 0)
+        shown = CLIP.folded(f - CLIP_AT) if LOOSE else float(f > 0)
         return {k: [max(0.01, n * shown) for n in m[:3]] + m[3:] for k, m in run.muscles(math.degrees(a.angle(b))).items()}
     for name, side in (("br", 1), ("bl", -1)):
         for part, a, b in ("thigh", "hip", "knee"), ("calf", "hock", "knee"):
@@ -1890,8 +1902,8 @@ def haunches(cat, frames):
                 ob.location = (start + end) / 2 + Matrix.Rotation(tilt, 3, "Y") @ Vector((-ahead, 0, up)) * SM
                 ob.location.y = (start.y + end.y) / 2 - side * (out - (HIND[a][2] + HIND[b][2]) / 2) * SM
                 ob.rotation_euler = (0, tilt, 0)
-                if args.flop and f >= CLIP_AT and flop.lies(f - CLIP_AT):              # it turns with the hips, and stands out with the leg
-                    turn = Matrix.Rotation(-math.radians(flop.twist(f - CLIP_AT)["hind"]), 3, "X")
+                if ROLL and f >= CLIP_AT and ROLL.lies(f - CLIP_AT):              # it turns with the hips, and stands out with the leg
+                    turn = Matrix.Rotation(-math.radians(ROLL.twist(f - CLIP_AT)["hind"]), 3, "X")
                     way = turn.inverted() @ (end - start)
                     tilt, splay = math.atan2(way.z, -way.x), math.atan2(way.y, math.hypot(way.x, way.z))
                     turn = turn @ Matrix.Rotation(tilt, 3, "Y") @ Matrix.Rotation(-splay, 3, "Z")
@@ -1906,7 +1918,7 @@ def haunches(cat, frames):
     mod.vertex_group, mod.iterations = group.name, sit.SETTLE
     for f, _ in frames:
         if not args.sit:
-            mod.factor = 0.35 * (CLIP.folded(f - CLIP_AT) if args.flop or args.box else f > 0)
+            mod.factor = 0.35 * (CLIP.folded(f - CLIP_AT) if LOOSE else f > 0)
             mod.keyframe_insert("factor", frame=f)
             continue
         d = sit.state(f - CLIP_AT)["down"]
@@ -2044,7 +2056,7 @@ def turn_parts(rig, frames):
         for f, _ in frames:
             t = f - CLIP_AT
             own = Matrix.Rotation(curves[0].evaluate(f), 3, "Y") if curves else Matrix.Identity(3)
-            more = Matrix.Rotation(-math.radians(flop.twist(t)[part]), 3, "X") if t >= 0 else Matrix.Identity(3)
+            more = Matrix.Rotation(-math.radians(ROLL.twist(t)[part]), 3, "X") if t >= 0 else Matrix.Identity(3)
             pb.rotation_quaternion = (rest.inverted() @ more @ rest @ own).to_quaternion()
             pb.keyframe_insert("rotation_quaternion", frame=f)
 
@@ -2065,7 +2077,7 @@ def lay_down(cat, frames):
     sc, lies = bpy.context.scene, bpy.data.objects["Lies"]
     tails = {g.index for g in cat.vertex_groups if g.name.startswith("tail_")}
     body = np.array([v.index for v in cat.data.vertices if sum(g.weight for g in v.groups if g.group in tails) < 0.02])
-    gives = np.array([ear_part(cat.data.vertices[i].co) for i in body]) * flop.EARS
+    gives = np.array([ear_part(cat.data.vertices[i].co) for i in body]) * ROLL.EARS
     fore = np.array([cat.data.vertices[i].co.x for i in body]) / SM < (SPINE["chest"][0] + SPINE["pelvis"][0]) / 2
     hairs = [m for m in cat.modifiers if m.type == "PARTICLE_SYSTEM"]
     for m in hairs:                                           # not needed here, and slow
@@ -2073,29 +2085,29 @@ def lay_down(cat, frames):
     found = {}
     for f, _ in frames:
         t = f - CLIP_AT
-        if t < 0 or not flop.lies(t):
+        if t < 0 or not ROLL.lies(t):
             continue
         sc.frame_set(f)
         skin = cat.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
         at = np.empty(len(skin.vertices) * 3, np.float32)
         skin.vertices.foreach_get("co", at)
         at = at.reshape(-1, 3)[body] / SM
-        flop.LAID[t] = lift, tip = found.get(t - 1, (0.0, 0.0))
+        ROLL.LAID[t] = lift, tip = found.get(t - 1, (0.0, 0.0))
         for _ in range(12):                                   # both ends down: tip it until they are equally low
-            z = at @ np.array(flop.matrix(t)[2]) + gives
+            z = at @ np.array(ROLL.matrix(t)[2]) + gives
             a, b = (np.flatnonzero(part)[z[part].argmin()] for part in (fore, ~fore))
             tip = max(-26.0, min(26.0, tip + 0.6 * math.degrees((z[a] - z[b]) / min(-2.0, at[a, 0] - at[b, 0]))))
-            lift = -min(z[a], z[b]) - flop.SINK
-            flop.LAID[t] = lift, tip
-        found[t] = flop.LAID[t]
+            lift = -min(z[a], z[b]) - ROLL.SINK
+            ROLL.LAID[t] = lift, tip
+        found[t] = ROLL.LAID[t]
     for t in found:                                           # a little smoother than the skin asks for: fur gives way
         near = [(found.get(t + k, (0.0, 0.0)), 1 - abs(k) / 5) for k in range(-4, 5)]
-        flop.LAID[t] = tuple(sum(v[n] * w for v, w in near) / sum(w for _, w in near) for n in (0, 1))
+        ROLL.LAID[t] = tuple(sum(v[n] * w for v, w in near) / sum(w for _, w in near) for n in (0, 1))
     for f, _ in frames:
         t = f - CLIP_AT
         if t in found:
-            over, tip, swing, aside, up = flop.turned(t)
-            lies.rotation_euler, lies.location = [math.radians(k) for k in (-over, tip, swing)], (0, aside * SM, up * SM)
+            over, tip, swing, aside, up = ROLL.turned(t)
+            lies.rotation_euler, lies.location = [math.radians(k) for k in (-over, tip, swing)], (-SM * (yarn.far(t) if args.yarn else 0), aside * SM, up * SM)
             lies.keyframe_insert("rotation_euler", frame=f)
             lies.keyframe_insert("location", frame=f)
             J = joints_at(f)
@@ -2127,12 +2139,22 @@ def into_the_box(lies, frames):
     the floor, because this video's picture stands still."""
     for f, _ in frames[1:]:                                   # the hair grows in frame 0, where the cat stands as always
         t = f - CLIP_AT
-        ahead, aside, turned = (4000.0, 0.0, 0.0) if box.alone(t) else box.moved(t)
+        ahead, aside, turned = (4000.0, 0.0, 0.0) if CLIP.alone(t) else CLIP.moved(t)
         a = math.radians(turned)
         lies.rotation_euler = (0, 0, a)
-        lies.location = W3(ahead, 0, aside) - W3(box.MIDDLE * math.cos(a), 0, -box.MIDDLE * math.sin(a))
+        lies.location = W3(ahead, 0, aside) - W3(CLIP.MIDDLE * math.cos(a), 0, -CLIP.MIDDLE * math.sin(a))
         lies.keyframe_insert("rotation_euler", frame=f)
         lies.keyframe_insert("location", frame=f)
+
+
+def whereabouts():
+    """How the whole cat is moved and turned, for every frame."""
+    lies, sc, out = bpy.data.objects["Lies"], bpy.context.scene, {}
+    curves = {(c.data_path, c.array_index): c for c in all_curves(lies)}
+    for f in range(TOTAL + 3):
+        at, turn = ([curves[path, i].evaluate(f) for i in range(3)] for path in ("location", "rotation_euler"))
+        out[f] = Matrix.LocRotScale(Vector(at), Euler(turn), None)
+    return out
 
 
 def tail_turns(f):
@@ -2171,7 +2193,7 @@ def drive_rig(rig, frames):
             pb.rotation_euler = (0, roll * (f > 0), 0)
             pb.keyframe_insert("rotation_euler", frame=f)
     coll.hide_render = True
-    if args.flop or args.box:                                 # lying down, the whole cat is turned over: skeleton, skin and all
+    if LOOSE:                                                 # lying down, the whole cat is turned over: skeleton, skin and all
         lies = bpy.data.objects.new("Lies", None)
         coll.objects.link(lies)
         for ob in (rig, *empties.values()):
@@ -2179,9 +2201,9 @@ def drive_rig(rig, frames):
         for f, _ in frames:
             lies.keyframe_insert("rotation_euler", frame=f)       # how it lies: see lay_down
             lies.keyframe_insert("location", frame=f)
-        if args.flop:
+        if ROLL:
             turn_parts(rig, frames)
-        else:
+        if not args.flop:
             into_the_box(lies, frames)
     turns = {f: tail_turns(f) for f, _ in frames} if args.sit else {}
     for name, a, b in BONES:
@@ -2356,7 +2378,7 @@ def setup_scene(cat, middle=None):
             far.energy = 12 * away((f - 1) / TOTAL)
             far.keyframe_insert("energy", frame=f)
     glint(sc, cam)
-    bpy.ops.mesh.primitive_plane_add(size=5 if args.box else 3, location=(0, 0, 0))
+    bpy.ops.mesh.primitive_plane_add(size=5 if WIDE > 1 else 3, location=(0, 0, 0))
     gp = bpy.context.active_object
     gp.name = "ShadowCatcher"
     gp.is_shadow_catcher = True
@@ -2452,7 +2474,7 @@ def build():
     add_ears(cat, rig)
     mod = cat.modifiers.new("Armature", "ARMATURE")
     mod.object = rig
-    if args.sit or args.flop or args.box or args.run:
+    if args.sit or LOOSE or args.run:
         smooth_creases(cat)
     cat.parent = rig
     add_eyes(cat, rig, lids)
@@ -2460,18 +2482,20 @@ def build():
     add_whiskers(cat, rig)
     frames = [(f, joints_at(f)) for f in range(TOTAL + 2)]
     drive_rig(rig, frames)
-    if args.sit or args.flop or args.box or args.run:
+    if args.sit or LOOSE or args.run:
         haunches(cat, frames)
     if args.sit:
         folds(cat, frames)
     if args.fur:                                      # after the rig: hair grows on the cat as posed in frame 0
         add_fur(cat, sockets.union(*lids.values()))
     middle = middle_of(cat)                           # here, or the camera would stand elsewhere than in the other videos
-    if args.flop:
+    if ROLL:
         lay_down(cat, frames)
     setup_scene(cat, middle)
     if args.box:
         rig_box.build(sys.modules[__name__])
+    if args.yarn:
+        SPOTS.update(rig_yarn.build(sys.modules[__name__], whereabouts()))
     return cat
 
 
@@ -2557,7 +2581,30 @@ def stride_on_screen():
         dict(stop=(0, STRIDE_FRAMES), start=(TOTAL - STRIDE_FRAMES, TOTAL)) if args.cinematic else {}
     if args.box:
         halt.update(where_the_box_is())
+    if args.yarn:
+        halt = where_the_yarn_is()
     return dict(step=round(sum(rates) / 2, 5), **halt)
+
+
+def where_the_yarn_is():
+    """For play.html, like where_the_box_is: how the picture has to move on while the ball rolls in, how the first frames of the video
+    take over from the ball that gets away, and how fast the cat runs off."""
+    from bpy_extras.object_utils import world_to_camera_view
+    sc = bpy.context.scene
+
+    def seen(*at):
+        x, y, _ = world_to_camera_view(sc, sc.camera, W3(*at))
+        return x * WIDE - (WIDE - 1), 1 - y
+
+    def wide(at):                                             # of one unit there
+        return (seen(at[0] + 0.5, *at[1:])[0] - seen(at[0] - 0.5, *at[1:])[0])
+    here, there = SPOTS[1], SPOTS[CLIP_AT + yarn.AWAY - 1]     # the ball in the first frame, and in the last one before it is gone
+    ball, run_ = wide((yarn.AT, yarn.RADIUS, 0.0)), wide((-yarn.far(yarn.LOOP), 0.0, 0.0))
+    side = [seen(yarn.AT + k, yarn.RADIUS, 0.0)[0] for k in (-yarn.RADIUS, yarn.LONG + yarn.RADIUS)]
+    return dict(stop=yarn.STOP.stop, wide=WIDE, alone=yarn.ALONE, settled=yarn.SETTLED, loop=yarn.LOOP, end=yarn.LENGTH, box=[round(k, 4) for k in side],
+                behind=round(seen(-yarn.far(yarn.LOOP) + 11.5, 3.0, 0.0)[0], 4), comes=[round(yarn.comes(f) * ball, 4) for f in range(1, yarn.SETTLED + 1)],
+                away=yarn.AWAY, hand=[round(k, 4) for k in (*seen(*here), *seen(*there), wide(there) / wide(here))], quick=round(yarn.SPEED * wide(there), 5),
+                ran=[yarn.FASTER[0], *(round(yarn.ran(t) * run_, 4) for t in range(yarn.FASTER[0], yarn.LOOP + 1))], pace=round(2 * run.SPEED * run_, 5))
 
 
 def where_the_box_is():
@@ -2662,6 +2709,9 @@ def twins():
         if args.box:                                          # it moves too, and often it is alone
             t = f - CLIP_AT
             look = (None if box.alone(t) else (look, box.moved(t))), *box.placed(t), *box.flaps(t).values()
+        if args.yarn:                                         # the ball waits, and the run repeats; all else is new in every frame
+            t = f - CLIP_AT
+            look = min(f, yarn.SETTLED) if yarn.alone(t) else f if t < yarn.LOOP else look
         if seen.setdefault(look, f) != f:
             same[f] = seen[look]
     return same
@@ -2673,7 +2723,7 @@ def borrow(sc):
     import numpy as np
     own = SHOT.split("_")[0]
     cat = lambda look: {k: v for k, v in (look or {}).items() if k != "take"}                    # what it does later is no matter
-    others = [shot for shot in TWITCHES if shot not in (own, "box") and cat(made_with(shot)) == cat(LOOK)]
+    others = [shot for shot in TWITCHES if shot not in (own, "box", "yarn") and cat(made_with(shot)) == cat(LOOK)]
     theirs = lambda shot, f: os.path.join(args.out, shot, "frame_%04d.png" % f)
     ready = lambda shot, f: os.path.exists(theirs(shot, f)) and whole(theirs(shot, f))
     others = [shot for shot in others if ready(shot, 1)]
@@ -2716,7 +2766,7 @@ def render_loop(sc):
     sc.frame_set(1)                                           # there every camera that can join the walk is the side view's
     STATUS.update(look=LOOK, stride=stride_on_screen())
 
-    if not (args.cinematic or args.box or args.run or args.mouse):                      # those don't begin with the walk
+    if not (args.cinematic or args.box or args.yarn or args.run or args.mouse):                      # those don't begin with the walk
         borrow(sc)
     same = twins()
     for f, first in same.items():
@@ -2741,9 +2791,9 @@ def render_loop(sc):
 
 def parts():
     """Stretches of the video as (first frame, last frame, how much of the picture there is something in, from the left)."""
-    if not args.box:
+    if not (args.box or args.yarn):
         return [(1, LAST, 1.0)]
-    part, gone = box.LEFT
+    part, gone = CLIP.LEFT
     return [(1, CLIP_AT - 1, part), (CLIP_AT, CLIP_AT + gone, 1.0), (CLIP_AT + gone + 1, LAST, part)]
 
 
