@@ -16,7 +16,7 @@
      ?v=cinematic plays the camera that swings in front of the cat; with &camera=back the one that goes round and comes
      back, with &camera=circle the one that circles it (without camera=: the first of these that is rendered).
      ?v=pause plays the clip in which the cat stops, ?v=sit the one in which it sits down, ?v=flop the one in which it
-     rolls belly up, ?v=run its run and ?v=mouse the mouse it runs after. Default: the side view, or
+     rolls belly up, ?v=box the one with the box, ?v=run its run and ?v=mouse the mouse it runs after. Default: the side view, or
      while that isn't rendered the clip in which the cat stops, which begins with the same walk.
      ?cat=gray, gray-tabby or ginger plays another cat, if its videos are rendered (default: the brown one).
      ?walk=1 lets the side view walk across the window now and then. Click the window to call it at once.
@@ -25,7 +25,7 @@
          &stop=look stop and look at you on every crossing; &stop=sit: sit down; &stop=flop: sniff at the floor, lie down
                     and roll belly up; &stop=cinematic: the camera leaves the
                     side view, with &camera=swing, back or circle always in that way; &stop=chase: a mouse comes by, and
-                    the cat runs after it; &stop=no: just walk (without it: now and then, one of them)
+                    the cat runs after it; &stop=box: a box falls from above, and the cat leaps in; &stop=no: just walk (without it: now and then, one of them)
          &on=scene  in OBS: cross only when the scene changes; &on=live: when the stream or virtual camera starts;
                     &on=scene,live: both
      ?bg=transparent (OBS) or ?bg=RRGGBB; default green for Chroma Key. -->
@@ -34,7 +34,7 @@
 <p hidden></p>
 <script>
   const q = new URLSearchParams(location.search);
-  const shot = ['cinematic', 'pause', 'sit', 'flop', 'run', 'mouse'].includes(q.get('v')) ? q.get('v') : 'walk';
+  const shot = ['cinematic', 'pause', 'sit', 'flop', 'box', 'run', 'mouse'].includes(q.get('v')) ? q.get('v') : 'walk';
   const walk = shot === 'walk' && q.get('walk') === '1';
   const video = document.querySelector('video');
   const coat = (q.get('cat') || 'brown').toLowerCase(), cat = coat === 'brown' ? 'model' : coat;
@@ -72,7 +72,7 @@
   });
   if (!['brown', 'gray', 'gray-tabby', 'ginger'].includes(coat))
     say(`There is no cat called "${coat}". Choose brown, gray, gray-tabby or ginger: for example ?cat=gray`);
-  else if (walk) Promise.all(['walk', 'pause', 'sit', 'flop', 'run', 'mouse', ...cameras.map(film)].map(measured)).then(stroll);
+  else if (walk) Promise.all(['walk', 'pause', 'sit', 'flop', 'box', 'run', 'mouse', ...cameras.map(film)].map(measured)).then(stroll);
   else play(...shots);
 
   // The cat walks in place in the videos, so its standing paws slide back by `step` of the picture's width per frame.
@@ -83,7 +83,7 @@
     const number = (name, or, low, high) => { const n = parseFloat(q.get(name));
                                               return isNaN(n) ? or : Math.min(high, Math.max(low, n)); };
     const size = number('size', 50, 5, 100) / 100, rest = number('rest', 20, 1, 86400);
-    const always = { look: 'pause', sit: 'sit', flop: 'flop', cinematic: 'cinematic', chase: 'chase' }[q.get('stop')];
+    const always = { look: 'pause', sit: 'sit', flop: 'flop', cinematic: 'cinematic', chase: 'chase', box: 'box' }[q.get('stop')];
     const stopsBy = always ? [always] : q.get('stop') === 'no' ? [] : ['pause', 'sit', 'flop', 'cinematic'];
     const pick = list => list[Math.floor(Math.random() * list.length)];
     const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
@@ -114,8 +114,20 @@
     if (strides.flop) clips.flop = { tapes: flops, from: 104, to: 624, far: stopping(strides.flop) };
     for (const { name, ...clip } of cinema) clips[name] = { ...clip, far: stopping(strides[name]) };
     const ENTER = 0.08;                            // the picture's empty edge in front of the whiskers
-    const CHASES = 0.2;                            // how often it is a chase instead
+    const CHASES = 0.2, BOXES = 0.12;              // how often it is a chase instead, or a box falls from above
     const hunt = strides.mouse && strides.run && { mouse: tape('mouse'), cat: tape('run') };
+
+    // The box (box.py). Its video begins with the box alone, falling and coming to rest. Then comes the cat, exactly where the
+    // walk's picture would show it, but this picture is wider: it has more of the floor ahead of the cat. It stands still until the
+    // box walks off. The end of it repeats until the box has left the window. It takes two tapes: while one shows the box that
+    // waits, the other is wound to where the cat comes.
+    const parcel = strides.box && { ...strides.box, tapes: [tape('box'), tape('box')] };
+    if (parcel) {
+      const { step, wide, behind, alone, loop, end, go, quick, pace, tapes } = parcel;
+      clips.box = { tapes, wide, behind, from: alone, to: alone + end,
+                    far: t => t < 0 ? t * step : pace * eased(...go, t > go[0] ? go[0] + (t - go[0]) * quick : t) };
+      clips.boxed = { tapes, wide, behind, from: alone + loop, to: alone + end, far: t => t * pace * quick };
+    }
 
     let shape, W, H, w, h, gone, back, count, stopAt, stopAs, now, next, timer, crossing = false;
 
@@ -129,7 +141,7 @@
 
     function choose() {                            // the clip that comes next, wound to its first frame
       const last = next && next.name;
-      const name = count === stopAt ? stopAs
+      const name = now && now.wide ? 'boxed' : count === stopAt ? stopAs
         : pick(['plain', 'plain', 'flick', 'blink'].filter(n => clips[n] && (n === 'plain' || n !== last)));
       const clip = clips[name], tape = clip.tapes.find(t => !now || t !== now.tape);
       count++;
@@ -146,6 +158,7 @@
       count = 0;                                   // clips used
       gone = ENTER;                                // distance walked, in picture widths
       back = Math.random() < 0.5;                  // walking to the right
+      if (parcel?.ready && (always === 'box' || !always && stopsBy.length && Math.random() < BOXES)) return deliver();
       if (hunt?.ready && (always === 'chase' || !always && stopsBy.length && Math.random() < CHASES)) return chase();
       const stops = [];                            // clips after which a stop would show the whole cat
       stopAs = pick(stopsBy.map(kind => pick((kinds[kind] || []).filter(name => clips[name]))).filter(Boolean));
@@ -188,11 +201,71 @@
       gone += clip.far(t) - clip.far(clip.at);
       clip.at = t;
       ctx.clearRect(0, 0, W, H);
-      if (gone * w > W + w) return leave();
+      const { wide = 1, behind = 1 } = clip;
+      if (gone > W / w + behind) return leave();
       ctx.save();
       if (back) { ctx.translate(W, 0); ctx.scale(-1, 1); }     // the cat in the video faces left
-      ctx.drawImage(clip.tape, Math.round(W - gone * w), H - h, w, h);
+      if (parcel?.waits && wide === 1) ctx.drawImage(parcel.tapes[1], Math.round(W - (parcel.at + parcel.wide - 1) * w), H - h, parcel.wide * w, h);
+      ctx.drawImage(clip.tape, Math.round(W - (gone + wide - 1) * w), H - h, wide * w, h);
       ctx.restore();
+    }
+
+    // A box falls into the empty window, and the cat comes to see what it is. The video only shows the last bit of the fall;
+    // above it, the first picture of the video falls, without the shadow on its floor.
+    async function deliver() {
+      const { tapes: [, tape], wide, box: [left, right], floor, falls: [speed, gravity], first, settled } = parcel;
+      const spot = (0.04 + 0.60 * Math.random()) * Math.max(0, W / w - (right - left));      // of its far edge, from where the cat goes
+      parcel.at = W / w - spot + left;             // so far has the cat come when it takes over from the walk
+      const show = (above, share) => {
+        measure();
+        ctx.clearRect(0, 0, W, H);
+        ctx.save();
+        if (back) { ctx.translate(W, 0); ctx.scale(-1, 1); }
+        ctx.drawImage(tape, 0, 0, tape.videoWidth, tape.videoHeight * share,
+          Math.round(W - (parcel.at + wide - 1) * w), Math.round(H - h - above * h), wide * w, h * share);
+        ctx.restore();
+      };
+      await new Promise(there => { tape.onseeked = there; tape.pause(); tape.currentTime = 0.1 / FPS; });
+      tape.onseeked = null;
+      const slow = 0.7 * speed / gravity;          // further back than this it no longer gets slower, or it would never reach the top
+      const fallen = t => t < slow ? speed * t - gravity * t * t / 2 : fallen(slow - 1e-6) + (speed - gravity * slow) * (t - slow);
+      const above = t => fallen(first + t) - fallen(first);          // t frames before the video begins
+      let before = 0;
+      while (above(before) < H / h - 1 + floor) before++;
+      await new Promise(done => {
+        const start = performance.now();
+        const drop = () => {
+          const t = before - (performance.now() - start) * FPS / 1000;
+          if (t <= 0) return done();
+          show(above(t), floor);
+          requestAnimationFrame(drop);
+        };
+        drop();
+      });
+      await new Promise(done => {
+        let over = false;
+        const frame = time => {
+          if (over) return;
+          show(0, 1);
+          if (Math.round(time * FPS) < settled) return watch();
+          over = true;
+          tape.pause();
+          done();
+        };
+        const watch = () => tape.requestVideoFrameCallback ? tape.requestVideoFrameCallback((_, shown) => frame(shown.mediaTime))
+          : requestAnimationFrame(() => frame(tape.currentTime));
+        show(0, 1);
+        watch();
+        tape.play().catch(() => { over = true; done(); });
+      });
+      parcel.waits = true;
+      const loop = (clips.plain || clips.flick).far(104);
+      stopAt = Math.max(0, Math.ceil((parcel.at - ENTER) / loop));       // so many walk loops bring the cat to it
+      stopAs = 'box';
+      gone = parcel.at - stopAt * loop - parcel.step;       // draw() adds the first step
+      now = next = null;
+      choose();
+      roll();
     }
 
     // The chase. The mouse scurries in, stops, sits up and sniffs; it hears the cat, looks round and bolts, and the cat comes
@@ -263,6 +336,7 @@
     function leave() {
       now?.tape.pause();
       now = next = null;
+      if (parcel) parcel.waits = false;
       crossing = false;
       if (!on) timer = setTimeout(cross, 1000 * (1 + Math.random() * (rest - 1)));
     }
@@ -277,14 +351,15 @@
     });
     const have = tapes => Promise.all(tapes.map(ready)).then(() => true, () => false);
     const lots = [[video, second], pauses, sits, flops, ...cinema.map(({ tapes }) => tapes)];
-    for (const tape of [...lots.flat(), ...hunt ? [hunt.mouse, hunt.cat] : []]) tape.preload = 'auto';
+    for (const tape of [...lots.flat(), ...hunt ? [hunt.mouse, hunt.cat] : [], ...parcel ? parcel.tapes : []]) tape.preload = 'auto';
+    const box = parcel && have(parcel.tapes);
     const prey = hunt && have([hunt.mouse, hunt.cat]);
     Promise.all(lots.map(have)).then(async ([side, pause, sit, flop, ...shown]) => {
       // Do without what isn't rendered. The pause brings a walk of its own, so it can do without the side view. Videos with
       // different steps were made before and after the walk was changed: don't join those.
       const fits = (a, b) => Math.abs(strides[a].step / strides[b].step - 1) < 0.05;
       if (pause && side && !fits('pause', 'walk'))
-        always && kinds[always].some(name => strides[name] && fits(name, 'pause')) ? side = false : pause = false;
+        always && (kinds[always] || []).some(name => strides[name] && fits(name, 'pause')) ? side = false : pause = false;
       const joins = name => side ? fits(name, 'walk') : pause && fits(name, 'pause');
       if (!joins('sit')) sit = false;
       if (!side) { delete clips.flick; delete clips.blink; }
@@ -296,6 +371,7 @@
       const { videoWidth, videoHeight } = side ? video : pauses[0];
       shape = videoWidth / videoHeight;
       if (hunt) hunt.ready = await prey;
+      if (parcel) parcel.ready = await box && joins('box');
       addEventListener('click', cross);
       for (const word of on ? on.split(',') : [])
         for (const signal of signals[word.trim()] || []) addEventListener(signal, cross);

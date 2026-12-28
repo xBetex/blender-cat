@@ -51,6 +51,8 @@ VIDEOS = [                                          # poses: how many frames Ble
          play=[("Play", "v=sit"), ("Walk across", "walk=1&stop=sit")], args=["--sit"]),
     dict(key="flop", name="Belly up", total=624, poses=613, file="cat_model_flop", still=383,
          play=[("Play", "v=flop"), ("Walk across", "walk=1&stop=flop")], args=["--flop"]),
+    dict(key="box", name="In the box", total=832, poses=790, file="cat_model_box", still=450,
+         play=[("Play", "v=box"), ("Walk across", "walk=1&stop=box")], args=["--box"]),
     dict(key="run", name="Run", total=240, poses=30, file="cat_model_run", still=8,
          play=[("Play", "v=run"), ("Chase", "walk=1&stop=chase")], args=["--run"]),
     dict(key="mouse", name="Mouse", total=438, poses=184, file="cat_model_mouse", still=240,
@@ -59,8 +61,9 @@ VIDEOS = [                                          # poses: how many frames Ble
          play=[("Play", "v=cinematic"), ("Walk across", "walk=1&stop=cinematic")], args=["--cinematic"]),
 ]
 VIDEO = {v["key"]: v for v in VIDEOS}
-COUNT = "nine"                                      # the videos of a cat, with the three cameras of its cinematic
+COUNT = "ten"                                       # the videos of a cat, with the three cameras of its cinematic
 MOUSE = (640, 360), 40, 2.8                         # one mouse for all cats, in one size: its picture is only a part of theirs. Seconds a frame
+BOX_WIDE, BOX_SLOWER = 2, 1.2                       # the box's picture is this much wider than the cat's, and goes by the size of that
 ROUND_FRAMES = 416                                  # the camera that goes round and back takes longer
 WALKS, SHARED = ("loop", "pause", "sit", "flop"), 91        # these begin with the same walk, and take so many frames of it from each other
 SECONDS = dict(stream=dict(fast=3.3, fine=5.5), full=dict(fast=5.4, fine=9.7))     # a frame, until this computer has shown its own speed
@@ -163,10 +166,12 @@ def look(cat, v, orbit):
         pass
     st = read(os.path.join(folder(cat, name), f"progress_{name}.json"))
     film = os.path.join(folder(cat, name), shot_file(v, orbit) + "_alpha.webm")
-    video = modified(film)
+    video, have = modified(film), measure(film)
+    if v["key"] == "box" and have:
+        have = [have[0] // BOX_WIDE, have[1]]
     total = st.get("total", ROUND_FRAMES if name.endswith("_back") else v["total"])
     s = dict(ready=min(len(frames), total), total=total, left=None, pid=None, video=video, frame=frames[-1][1] if frames else None,
-             reported=st.get("pid"), look=st.get("look") or {}, have=measure(film))
+             reported=st.get("pid"), look=st.get("look") or {}, have=have)
     unfinished = st.get("stage") not in (None, "done")
     if unfinished and blender_alive(st.get("pid", 0)):
         s.update(stage=st["stage"], pid=st["pid"])
@@ -302,7 +307,7 @@ def pace(clean, size):
     known = []
     for path in glob.glob(os.path.join(opt.dir, "*", "progress_*.json")):
         st = read(path)
-        if (st.get("look") or {}).get("clean") == clean and size_of(st["look"]) == size and st.get("done", 0) > 20 and st.get("last"):
+        if os.path.basename(path) != "progress_box.json" and (st.get("look") or {}).get("clean") == clean and size_of(st["look"]) == size and st.get("done", 0) > 20 and st.get("last"):
             known.append((st["last"], (st["last"] - st["started"]) / st["done"]))
     return max(known)[1] if known else SECONDS[size][clean]
 
@@ -464,7 +469,7 @@ class Card(Box):
         elif good:
             wanted = picture(self.v["key"], app.size.get())[0]
             text = f"{made}" + (f", which covers {times(wanted)} too" if s["have"] and s["have"][0] > wanted[0] else "") + f".  Finished {clock(s['video'])}"
-            if self.v["key"] in ("pause", "sit", "flop") and side["stage"] == "done" and not alike(s["look"], side["look"]):
+            if self.v["key"] in ("pause", "sit", "flop", "box") and side["stage"] == "done" and not alike(s["look"], side["look"]):
                 text += ".  Doesn't match the side view, which it is joined to"
         elif stage == "done":
             text = f"You have it in {made or 'an unknown size'}, from {clock(s['video'])}" + (", made before the cat's last change" if not new else "") + (
@@ -749,7 +754,7 @@ class App:
             frames *= 1 - s["ready"] / s["total"]
         elif job["kind"] == "render" and self.shares(job, before):
             frames -= SHARED
-        each = MOUSE[2] if job["key"] == "mouse" else pace(job["clean"], job["size"])
+        each = MOUSE[2] if job["key"] == "mouse" else pace(job["clean"], job["size"]) * (BOX_SLOWER if job["key"] == "box" else 1)
         return 1 + (frames * each + ENCODE_SECONDS) / 60
 
     def same(self, a, b):

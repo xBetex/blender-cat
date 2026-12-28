@@ -16,6 +16,8 @@ The script takes a plain sculpted cat and adds:
   and pats with its front paws, looks at you, tilts its head, blinks, and pushes itself up again with its thighs
 - a flop: it sniffs at something on the floor and dabs at it, looks at you with a tilted head, drops onto its shoulder, stretches,
   and rolls belly up, shoulders first and hips after them; there it wriggles, bats at the air and looks at you upside down
+- a box: it falls from above, the cat looks over the rim, wiggles its rump and leaps in; two eyes come up and look round, it sits up and
+  looks at you, and ducks. Then the box turns over, gets up on four paws and walks off
 - a run: a gallop in which the back rounds and stretches as much as the legs, after a mouse that scurries in, sits up to sniff
   the air, hears the cat, looks round and bolts
 - a tail with moods: it ripples with each step, twitches with the ear, curls into a question mark for you, and taps
@@ -34,6 +36,7 @@ It makes these videos of each cat, each with a transparent background and with a
 | Stop and look | 13.9 s | fixed; made for the walk across the screen |
 | Sit down | 17.3 s | fixed; made for the walk across the screen |
 | Belly up | 20.8 s | fixed; made for the walk across the screen |
+| In the box | 27.7 s | fixed, and twice as wide; made for the walk across the screen |
 | Run | 4 s | fixed, 60 frames a second; made for the chase across the screen |
 | Mouse | 7.3 s | the same, but closer. One mouse for all cats |
 | Cinematic | 10.4 s | leaves the side view and comes back to it: swings to the front of the cat and beyond; or goes a little behind it, round its front to the far side and back (13.9 s); or circles it once |
@@ -44,6 +47,8 @@ It makes these videos of each cat, each with a transparent background and with a
 
 ![The cat sniffs at the floor and dabs at it, looks at you, lies down, rolls belly up with its paws in the air, gets up and walks on](docs/flop.gif)
 
+![A box falls from above; the cat looks into it, leaps in, peeks over the rim and sits up; then the box turns over and walks off on four paws](docs/box.gif)
+
 ![A mouse scurries in, sits up and sniffs, and bolts as the cat comes running after it; then both race back](docs/chase.gif)
 
 ## What you need
@@ -51,6 +56,7 @@ It makes these videos of each cat, each with a transparent background and with a
 - **The cat model**, a [free download on Sketchfab](https://sketchfab.com/3d-models/cat-3d-model-free-0db8c53b5b3d474b8a7c90e2350994f6)
   (choose the original FBX). Unpack it into the `model` folder: see [model/README.md](model/README.md).
 - **The mouse model**, only for the chase: see [mouse_model/README.md](mouse_model/README.md).
+- The box comes with the project: see [box_model/README.md](box_model/README.md).
 - **Blender 5.3** (made with 5.3.1)
 - **ffmpeg**, which makes the videos. On Windows: `winget install Gyan.FFmpeg`, then open a new terminal or window
 - A graphics card helps a lot. A Radeon RX 6600 takes about 5 seconds a frame: about 15 minutes for the side view, 28
@@ -60,12 +66,12 @@ It makes these videos of each cat, each with a transparent background and with a
 ## Make the videos
 
 **On Windows**, double-click `render_ui.pyw`. Choose a cat, then ask for a video, a quick preview of it (a few minutes, half
-size) or four test pictures (about a minute). **Render all nine** asks for everything the cat has, with all three cameras, and
+size) or four test pictures (about a minute). **Render all ten** asks for everything the cat has, with all three cameras, and
 leaves out what is up to date. **For the stream** makes smaller videos, which is enough for a cat that walks across a
 1280x720 stream and takes a third less time.
 
 Each video says whether you have it in the quality and size you chose: **Ready ✓**, or what it lacks, such as **Not in 1280×720**,
-with the size you do have and how long the other takes. Behind each size stands how many of the cat's nine videos are ready in it. A larger
+with the size you do have and how long the other takes. Behind each size stands how many of the cat's ten videos are ready in it. A larger
 video also counts for the smaller size. Only one of each is kept: a new render replaces it when it is finished.
 
 One thing renders at a time and the rest waits in line. The window shows when the line will be done, and its list lets you take
@@ -81,6 +87,7 @@ blender -b -P rig_model.py -- --render
 blender -b -P rig_model.py -- --pause --render
 blender -b -P rig_model.py -- --sit --render
 blender -b -P rig_model.py -- --flop --render
+blender -b -P rig_model.py -- --box --render
 blender -b -P rig_model.py -- --cinematic --render
 blender -b -P rig_model.py -- --run --render
 blender -b -P rig_model.py -- --mouse --render --res 640x360 --samples 40
@@ -93,9 +100,9 @@ and the mouse's to `renders/mouse/`:
 
 | file | for |
 |---|---|
-| `cat_model_walk_alpha.webm`, and the same with `pause`, `sit`, `flop`, `run`, `mouse` and `cinematic` | OBS Media Source with Loop on; transparent |
-| `cat_model_walk_green.mp4`, and the same with `pause`, `sit`, `flop`, `run`, `mouse` and `cinematic` | a Chroma Key filter; the green is `#00ff00` |
-| `cat_model_walk.js`, and the same with `pause`, `sit`, `flop`, `run`, `mouse` and the `cinematic` ones | `play.html`: how long the steps are in that video. Keep it next to it |
+| `cat_model_walk_alpha.webm`, and the same with `pause`, `sit`, `flop`, `box`, `run`, `mouse` and `cinematic` | OBS Media Source with Loop on; transparent |
+| `cat_model_walk_green.mp4`, and the same with `pause`, `sit`, `flop`, `box`, `run`, `mouse` and `cinematic` | a Chroma Key filter; the green is `#00ff00` |
+| `cat_model_walk.js`, and the same with `pause`, `sit`, `flop`, `box`, `run`, `mouse` and the `cinematic` ones | `play.html`: how long the steps are in that video. Keep it next to it |
 
 The cinematic has a video for each camera: `cinematic_swing`, `cinematic_back`, and plain `cinematic` for the circle.
 
@@ -114,10 +121,11 @@ and end at the side view. Render them with the same options, or the cat changes 
 | `?v=pause` | the clip in which the cat stops and looks |
 | `?v=sit` | the clip in which it sits down |
 | `?v=flop` | the clip in which it rolls belly up |
+| `?v=box` | the clip with the box |
 | `?v=run`, `?v=mouse` | the cat's run, and what the mouse does |
-| `?walk=1` | the cat walks across the window now and then. Sometimes it stops, sits down or rolls belly up to look at you, or the camera goes around it. And about one time in five a mouse comes by first, and the cat runs after it. Click the window to call it |
+| `?walk=1` | the cat walks across the window now and then. Sometimes it stops, sits down or rolls belly up to look at you, or the camera goes around it. About one time in five a mouse comes by first, and the cat runs after it. And about one time in eight a box falls from above, and the cat leaps in. Click the window to call it |
 | `&size=30` | with `walk`: the cat's picture is 30 % of the window's height (default 50) |
-| `&stop=look` | with `walk`: it stops and looks at you on every crossing. `stop=sit`: it sits down every time; `stop=flop`: it rolls belly up; `stop=cinematic`: the camera goes around it, each time in one of the ways you have rendered (`&camera=swing`, `back` or `circle`: always in that one); `stop=chase`: it runs after the mouse; `stop=no`: it just walks |
+| `&stop=look` | with `walk`: it stops and looks at you on every crossing. `stop=sit`: it sits down every time; `stop=flop`: it rolls belly up; `stop=cinematic`: the camera goes around it, each time in one of the ways you have rendered (`&camera=swing`, `back` or `circle`: always in that one); `stop=chase`: it runs after the mouse; `stop=box`: the box falls in; `stop=no`: it just walks |
 | `&rest=120` | with `walk`: it stays away for up to 120 seconds between two crossings (default 20) |
 | `&on=scene` | with `walk`, in OBS: it crosses only when you change the scene |
 | `&on=live` | with `walk`, in OBS: it crosses when the stream or the virtual camera starts. `&on=scene,live` does both |
@@ -131,7 +139,7 @@ For `on=scene`, the same source has to be in every scene where the cat may appea
 the others. Keep **Shutdown source when not visible** and **Refresh browser when scene becomes active** off, or the page
 reloads instead of walking.
 
-Without the "stop and look", the "sit down", the "belly up" or the cinematic video the cat still crosses, but leaves that part out. The chase
+Without the "stop and look", the "sit down", the "belly up", the "in the box" or the cinematic video the cat still crosses, but leaves that part out. The chase
 takes both the run and the mouse. "Stop and look" also
 works without the side view, because it brings a walk of its own.
 
@@ -171,6 +179,8 @@ They go after the `--`:
   which was set against photos of real cats sitting.
 - `flop.py` is the roll: the sniff, the dab, how each leg hangs while the cat lies, and when shoulders, hips and head turn over, each
   in its own time. `rig_model.py` then measures the skin, so that the cat rests on the floor with its shoulders and its rump.
+- `box.py` is everything the box does, and what the cat does with it: the fall, the leap, where it hides, and the walk under the box.
+  `rig_box.py` builds the box: its flaps, the cardboard and the print. `play.html` lets it fall from the top of the window.
 - `run.py` is the gallop: when each paw lands, how the back bends, and how the thigh muscles follow the knees.
 - `mouse.py` is everything the mouse does, and `rig_mouse.py` builds it: skeleton, fur, eyes and whiskers. The chase itself is in
   `play.html`, which draws both videos into one picture and lets the cat start so that it is right behind the mouse at the end.
@@ -192,6 +202,10 @@ Sketchfab. The skeleton, walk, fur, eyes and lighting are added by this project.
 
 The mouse is [Rat - 3D printable](https://www.cgtrader.com/free-3d-models/animal/mammal/rat-3d-printable) by `danilodivendra` on
 CGTrader, under its Royalty Free License, No AI: see [mouse_model/README.md](mouse_model/README.md).
+
+The box is [Cardboard Box – PSX Style](https://sketchfab.com/3d-models/cardboard-box-psx-style-e8e936db3531424ca27da68ae43385f8) by
+[Claudjr96](https://sketchfab.com/Claudjr96) on Sketchfab, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Its flaps are shorter here,
+and it has new paint.
 
 The code is under the [MIT licence](LICENSE). That does **not** cover the cat and mouse models, or pictures and videos made from
 them, including the GIFs above: those depend on the models' own terms.

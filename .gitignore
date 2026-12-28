@@ -3,6 +3,7 @@ model/*
 !model/README.md
 mouse_model/*
 !mouse_model/README.md
+carboard_box_model/
 
 # Made from the model: frames, videos, and Blender files (they contain the mesh and its texture)
 renders/
@@ -13,6 +14,8 @@ renders/
 *.mtl
 *.stl
 *.glb
+# the box is free to share
+!box_model/*.glb
 *.webm
 *.mp4
 
