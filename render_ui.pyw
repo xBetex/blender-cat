@@ -49,10 +49,16 @@ VIDEOS = [                                          # poses: how many frames Ble
          play=[("Play", "v=pause"), ("Walk across", "walk=1&stop=look")], args=["--pause"]),
     dict(key="sit", name="Sit down", total=520, poses=520, file="cat_model_sit", still=295,
          play=[("Play", "v=sit"), ("Walk across", "walk=1&stop=sit")], args=["--sit"]),
+    dict(key="run", name="Run", total=240, poses=30, file="cat_model_run", still=8,
+         play=[("Play", "v=run"), ("Chase", "walk=1&stop=chase")], args=["--run"]),
+    dict(key="mouse", name="Mouse", total=438, poses=184, file="cat_model_mouse", still=240,
+         play=[("Play", "v=mouse"), ("Chase", "walk=1&stop=chase")], args=["--mouse"]),
     dict(key="cinematic", name="Cinematic", total=312, poses=312, file="cat_model_cinematic", still=60,
          play=[("Play", "v=cinematic"), ("Walk across", "walk=1&stop=cinematic")], args=["--cinematic"]),
 ]
 VIDEO = {v["key"]: v for v in VIDEOS}
+COUNT = "eight"                                     # the videos of a cat, with the three cameras of its cinematic
+MOUSE = (640, 360), 40, 2.8                         # one mouse for all cats, in one size: its picture is only a part of theirs. Seconds a frame
 ROUND_FRAMES = 416                                  # the camera that goes round and back takes longer
 WALKS, SHARED = ("loop", "pause", "sit"), 91        # these begin with the same walk, and take so many frames of it from each other
 SECONDS = dict(stream=dict(fast=3.3, fine=5.5), full=dict(fast=5.4, fine=9.7))     # a frame, until this computer has shown its own speed
@@ -62,8 +68,18 @@ RIG = os.path.join(HERE, "rig_model.py")
 NO_WINDOW = 0x08000000
 
 
-def folder(cat):
-    return os.path.join(opt.dir, "model" if cat == "brown" else cat)
+def folder(cat, key=None):
+    return os.path.join(opt.dir, "mouse" if key == "mouse" else "model" if cat == "brown" else cat)
+
+
+def picture(key, size):
+    """Width and height, and samples, of this video in this size."""
+    return MOUSE[:2] if key == "mouse" else PICTURE[size]
+
+
+def videos_of(cat):
+    """What to look through for this cat. The mouse is counted with the first one only."""
+    return [v for v in VIDEOS if v["key"] != "mouse" or cat == next(iter(CATS))]
 
 
 def shot(key, orbit):
@@ -118,7 +134,7 @@ def version():
 
 def current(look, key, version):
     """Was a video with this look made since the cat, or what it does in this clip, was last changed?"""
-    return (look.get("version"), look.get("take")) == (version[0], version[1].get(key))
+    return look.get("take") == version[1].get(key) and (key == "mouse" or look.get("version") == version[0])
 
 
 # ---------------------------------------------------------------- what is going on
@@ -139,12 +155,12 @@ def look(cat, v, orbit):
     """The state of one video of a cat (the cinematic: with this camera): stage, frames ready, seconds left, newest frame, and the look it was made with."""
     now, frames, name = time.time(), [], shot(v["key"], orbit)
     try:
-        with os.scandir(os.path.join(folder(cat), name)) as it:
+        with os.scandir(os.path.join(folder(cat, name), name)) as it:
             frames = sorted((e.stat().st_mtime, e.path) for e in it if e.name.startswith("frame_") and e.name.endswith(".png"))
     except OSError:
         pass
-    st = read(os.path.join(folder(cat), f"progress_{name}.json"))
-    film = os.path.join(folder(cat), shot_file(v, orbit) + "_alpha.webm")
+    st = read(os.path.join(folder(cat, name), f"progress_{name}.json"))
+    film = os.path.join(folder(cat, name), shot_file(v, orbit) + "_alpha.webm")
     video = modified(film)
     total = st.get("total", ROUND_FRAMES if name.endswith("_back") else v["total"])
     s = dict(ready=min(len(frames), total), total=total, left=None, pid=None, video=video, frame=frames[-1][1] if frames else None,
@@ -194,16 +210,16 @@ def spare(version):
     can still use: to go on, to make its videos, or to take the walk from."""
     free, keep = [], []
     for cat in CATS:
-        for v in VIDEOS:
+        for v in videos_of(cat):
             walks = {k: look(cat, VIDEO[k], "swing") for k in WALKS} if v["key"] in WALKS else {}
             for orbit in ORBITS if v["key"] == "cinematic" else ("swing",):
-                s, at = look(cat, v, orbit), os.path.join(folder(cat), shot(v["key"], orbit))
+                s, at = look(cat, v, orbit), os.path.join(folder(cat, v["key"]), shot(v["key"], orbit))
                 if not s["ready"]:
                     continue
                 files = [os.path.join(at, name) for name in os.listdir(at)]
                 lends = s["look"].get("version") == version[0] and any(
                     o["stage"] != "done" or not alike(o["look"], s["look"]) or not current(o["look"], k, version) for k, o in walks.items())
-                videos = [os.path.join(folder(cat), shot_file(v, orbit) + end) for end in ("_alpha.webm", "_green.mp4")]
+                videos = [os.path.join(folder(cat, v["key"]), shot_file(v, orbit) + end) for end in ("_alpha.webm", "_green.mp4")]
                 done = s["stage"] == "done" and all(modified(f) >= modified(s["frame"]) and os.path.getsize(f) for f in videos)
                 only = all(re.fullmatch(r"frame_\d{4}\.png", os.path.basename(f)) for f in files)
                 (free if done and only and not lends else keep).append((cat, v, orbit, files))
@@ -214,9 +230,9 @@ def running():
     """The renders under way now, of any cat: [(cat, video, camera)]."""
     found = []
     for cat in CATS:
-        for v in VIDEOS:
+        for v in videos_of(cat):
             for orbit in ORBITS if v["key"] == "cinematic" else ("swing",):
-                st = read(os.path.join(folder(cat), f"progress_{shot(v['key'], orbit)}.json"))
+                st = read(os.path.join(folder(cat, v["key"]), f"progress_{shot(v['key'], orbit)}.json"))
                 if st.get("stage") in LIVE and blender_alive(st.get("pid", 0)):
                     found.append((cat, v, orbit))
     return found
@@ -266,7 +282,7 @@ def previews():
 
 
 def called(job):
-    name = f"{CATS[job['cat']]} · {VIDEO[job['key']]['name']}"
+    name = f"{CATS[job['cat']]} · {VIDEO[job['key']]['name']}" if job["key"] != "mouse" else "The mouse"
     if job["key"] == "cinematic" and job["orbit"] in ORBITS:
         name += " · " + ORBITS[job["orbit"]].lower()
     if job["kind"] in QUICK:
@@ -417,7 +433,7 @@ class Card(Box):
     def lacks(self, s, size=None):
         """What this video falls short of: the size, the quality or both that are chosen in this window. Empty if nothing."""
         res, clean = s["stage"] == "done" and s["have"] or s["look"].get("res") or [0], self.app.clean.get()
-        wanted = PICTURE[size or self.app.size.get()][0]
+        wanted = picture(self.v["key"], size or self.app.size.get())[0]
         return ", ".join([times(wanted)] * (res[0] < wanted[0]) + [CLEAN[clean]] * (s["look"].get("clean") not in (clean, "fine")))
 
     def fits(self, s, size=None):
@@ -444,7 +460,7 @@ class Card(Box):
         if self.live:
             text = says(s)
         elif good:
-            wanted = PICTURE[app.size.get()][0]
+            wanted = picture(self.v["key"], app.size.get())[0]
             text = f"{made}" + (f", which covers {times(wanted)} too" if s["have"] and s["have"][0] > wanted[0] else "") + f".  Finished {clock(s['video'])}"
             if self.v["key"] in ("pause", "sit") and side["stage"] == "done" and not alike(s["look"], side["look"]):
                 text += ".  Doesn't match the side view, which it is joined to"
@@ -457,7 +473,7 @@ class Card(Box):
         elif stage == "unmade":
             text = f"All frames are ready{', but' if again else ''}{f' in {made}' if made else ''}. The videos still need to be made"
         else:
-            text = f"Not rendered yet.  {times(PICTURE[app.size.get()][0])}, {CLEAN[app.clean.get()]} takes about {takes()}"
+            text = f"Not rendered yet.  {times(picture(self.v['key'], app.size.get())[0])}, {CLEAN[app.clean.get()]} takes about {takes()}"
         if stage == "encoding" or good:
             part = 1.0
         elif stage == "done":
@@ -466,7 +482,7 @@ class Card(Box):
             text += f".  Until it's ready you have the {times(s['have'])} one from {clock(s['video'])}"
         line = next((j for j in app.queue if app.same(self.job("render"), j)), None)
         if line and line["kind"] == "render":
-            text += f".  In line: {times(PICTURE[line['size']][0])}, {CLEAN[line['clean']]}"
+            text += f".  In line: {self.goal(line)[3:]}"
         self.line.config(text=text)
         self.pct.config(fg=GREEN if good else AMBER if stage == "done" or again else INK, text="Ready ✓" if good else
                         "Older look" if stage == "done" and not new else f"Not in {lacks}" if stage == "done" else
@@ -491,7 +507,10 @@ class Card(Box):
         if self.v["key"] == "cinematic":                                    # older videos begin elsewhere than the side view
             note = os.path.join(folder(app.cat.get()), shot_file(self.v, app.orbit.get()) + ".js")
             self.play[1].config(state="normal" if os.path.exists(note) else "disabled")
-        at, key = folder(app.cat.get()), self.v["key"]
+        if self.v["key"] in ("run", "mouse"):                               # the chase takes both
+            both = all(look(app.cat.get(), VIDEO[k], "swing")["video"] for k in ("run", "mouse"))
+            self.play[1].config(state="normal" if both else "disabled")
+        at, key = folder(app.cat.get(), self.v["key"]), self.v["key"]
         tried = shot(key, app.orbit.get()) + "_pictures"
         choices = [os.path.join(at, shot(key, app.orbit.get()), "frame_%04d.png" % self.v["still"]), s["frame"],
                    os.path.join(at, shot_file(self.v, app.orbit.get()) + "_still.png"), os.path.join(at, tried, "frame_0003.png")]
@@ -503,23 +522,26 @@ class Card(Box):
             app.stop(self.v["name"], lambda: look(job["cat"], self.v, job["orbit"])["pid"], "The finished frames are kept, and Continue picks up "
                      "from there.")
         elif app.waiting(job) or self.state["stage"] != "done" or messagebox.askokcancel(
-                "Render", f"Render the {self.v['name'].lower()} of the {CATS[job['cat']].lower()} cat {self.goal(job)}? It takes about "
+                "Render", f"Render {self.whose(job)} {self.goal(job)}? It takes about "
                 f"{about(app.minutes(job))}.\n\n{self.loss(job)}", parent=app.root):
             app.ask(job)
 
+    def whose(self, job):
+        return "the mouse" if job["key"] == "mouse" else f"the {self.v['name'].lower()} of the {CATS[job['cat']].lower()} cat"
+
     def goal(self, job):
-        return f"in {times(PICTURE[job['size']][0])}, {CLEAN[job['clean']]}"
+        return f"in {times(picture(job['key'], job['size'])[0])}, {CLEAN[job['clean']]}"
 
     def loss(self, job):
         """Only one video is kept: say what happens to the one there is."""
         have = self.state["have"]
-        if have and have[0] > PICTURE[job["size"]][0][0]:
+        if have and have[0] > picture(job["key"], job["size"])[0][0]:
             return f"You already have it in {times(have)}, which is sharper. The new one would replace it."
         return f"The {times(have) if have else 'current'} video stays in place until the new one is ready, which then replaces it."
 
     def start_over(self):
         app, job, s = self.app, self.job("render"), self.state
-        if messagebox.askokcancel("Start over", f"Start the {self.v['name'].lower()} of the {CATS[job['cat']].lower()} cat over {self.goal(job)}? It "
+        if messagebox.askokcancel("Start over", f"Start {self.whose(job)} over {self.goal(job)}? It "
                                   f"takes about {about(app.minutes(job))}.\n\nThe {s['ready']} frames in {format_of(s)} will be deleted.",
                                   icon="warning", parent=app.root):
             app.ask(job)
@@ -591,7 +613,7 @@ class App:
         top.pack(fill="x", padx=z(14), pady=(z(10), 0))
         self.label(top, "Cat", 10, SOFT).pack(side="left", padx=(0, z(8)))
         self.cats = self.chips(top, CATS, self.cat, 10)
-        self.all = self.button(top, "Render all six", self.ask_all, side="right")
+        self.all = self.button(top, f"Render all {COUNT}", self.ask_all, side="right")
         row = tk.Frame(root, bg=BG)
         row.pack(fill="x", padx=z(14), pady=(z(6), 0))
         self.label(row, "Quality", 10, SOFT).pack(side="left", padx=(0, z(8)))
@@ -725,11 +747,12 @@ class App:
             frames *= 1 - s["ready"] / s["total"]
         elif job["kind"] == "render" and self.shares(job, before):
             frames -= SHARED
-        return 1 + (frames * pace(job["clean"], job["size"]) + ENCODE_SECONDS) / 60
+        each = MOUSE[2] if job["key"] == "mouse" else pace(job["clean"], job["size"])
+        return 1 + (frames * each + ENCODE_SECONDS) / 60
 
     def same(self, a, b):
         """The same video of the same cat; a render, its continuation and its encoding are one thing."""
-        what = lambda j: (j["cat"], shot(j["key"], j["orbit"]), j["kind"] if j["kind"] in QUICK else "render")
+        what = lambda j: (j["cat"] if j["key"] != "mouse" else "", shot(j["key"], j["orbit"]), j["kind"] if j["kind"] in QUICK else "render")
         return what(a) == what(b)
 
     def waiting(self, job):
@@ -754,7 +777,7 @@ class App:
         self.tick(again=False)
 
     def every(self):
-        """The six videos of a cat, as (card, camera)."""
+        """The videos of a cat, as (card, camera)."""
         return [(c, "swing") for c in self.cards[:-1]] + [(self.cards[-1], o) for o in ORBITS]
 
     def missing(self, c, orbit, s):
@@ -784,7 +807,7 @@ class App:
         self.tick(again=False)
 
     def ask_all(self, cameras=False):
-        """Line up all six videos of the chosen cat, or just the three of its cinematic. What is up to date is left out."""
+        """Line up all videos of the chosen cat, or just the three of its cinematic. What is up to date is left out."""
         cat, wanted = CATS[self.cat.get()].lower(), self.every()[-3 if cameras else 0:]
         jobs, lost = [], []
         for c, orbit in wanted:
@@ -803,7 +826,7 @@ class App:
             return
         minutes = [self.minutes(j, jobs[:n]) for n, j in enumerate(jobs)]
         if messagebox.askokcancel("Render all", f"Render these videos of the {cat} cat?\n\n" + "\n".join(
-                f"•  {called(j).split(' · ', 1)[1]}, about {about(t)}{less}" for j, t, less in zip(jobs, minutes, lost))
+                f"•  {called(j).split(' · ', 1)[-1]}, about {about(t)}{less}" for j, t, less in zip(jobs, minutes, lost))
                 + f"\n\nTogether about {about(sum(minutes))}, at {CLEAN[self.clean.get()].lower()} quality, "
                 f"{times(PICTURE[self.size.get()][0])}. The current "
                 "videos stay in place until the new ones are ready.", parent=self.root):
@@ -834,9 +857,9 @@ class App:
             self.root.config(cursor="watch")
             self.root.update_idletasks()
             for cat, v, orbit, files in free:
-                at, much = os.path.join(folder(cat), shot(v["key"], orbit)), weight(files)
+                at, much = os.path.join(folder(cat, v["key"]), shot(v["key"], orbit)), weight(files)
                 try:                                # one picture stays, for the card
-                    shutil.copyfile(os.path.join(at, "frame_%04d.png" % v["still"]), os.path.join(folder(cat), shot_file(v, orbit) + "_still.png"))
+                    shutil.copyfile(os.path.join(at, "frame_%04d.png" % v["still"]), os.path.join(folder(cat, v["key"]), shot_file(v, orbit) + "_still.png"))
                     os.rename(at, at + ".freed")
                     gone += much
                 except OSError:                     # another program has one of the frames open
@@ -856,7 +879,7 @@ class App:
             self.say("Blender was not found in Program Files.")
             return
         self.queue.remove(job)
-        at, v, quick = folder(job["cat"]), VIDEO[job["key"]], job["kind"] in QUICK
+        at, v, quick = folder(job["cat"], job["key"]), VIDEO[job["key"]], job["kind"] in QUICK
         os.makedirs(os.path.join(at, "previews"), exist_ok=True)
         self.log = os.path.join(at, "previews", f"{shot(job['key'], job['orbit'])}_{job['kind']}.log") if quick else \
             os.path.join(at, f"progress_{shot(job['key'], job['orbit'])}.log")
@@ -864,7 +887,7 @@ class App:
         cmd = [exe, "-b", "--python-exit-code", "1", "-P", RIG, "--", *do, "--out", at, "--coat", job["cat"],
                "--clean", job["clean"], "--orbit", job["orbit"], *v["args"]]
         if not quick:                                                       # a quick look has a size of its own
-            res, samples = PICTURE[job["size"]]
+            res, samples = picture(job["key"], job["size"])
             cmd += ["--res", "%dx%d" % res, "--samples", str(samples)]
         cmd += opt.args.split()
         with open(self.log, "w") as fh:
@@ -1019,7 +1042,7 @@ class App:
             c.cameras[orbit].config(text=ORBITS[orbit] + (" ✓" if fits(s, c) else ""))
         n = sum(self.missing(c, orbit, s) for (c, orbit), s in zip(every, mine))
         ready = all(fits(s, c) for s, (c, _) in zip(mine, every))
-        self.all.config(text="All six are ready ✓" if ready else "All on their way" if not n else "Render all six" if n == len(every) else
+        self.all.config(text=f"All {COUNT} are ready ✓" if ready else "All on their way" if not n else f"Render all {COUNT}" if n == len(every) else
                         f"Render the {n} missing" if n > 1 else "Render the missing one")
         self.light(self.all, n)
 
