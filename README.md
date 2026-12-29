@@ -52,6 +52,8 @@ It makes these videos of each cat, each with a transparent background and with a
 
 ![A box falls from above; the cat looks into it, leaps in, peeks over the rim and sits up; then the box turns over and walks off on four paws](docs/box.gif)
 
+![A red ball of yarn rolls in; the cat stalks it, pounces, bats it about, hugs it lying on its side and kicks it with its hind legs; the ball gets away and the cat runs after it](docs/yarn.gif)
+
 ![A mouse scurries in, sits up and sniffs, and bolts as the cat comes running after it; then both race back](docs/chase.gif)
 
 ## What you need
