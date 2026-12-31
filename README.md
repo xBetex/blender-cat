@@ -66,7 +66,7 @@ It makes these videos of each cat, each with a transparent background and with a
 - **Blender 5.3** (made with 5.3.1)
 - **ffmpeg**, which makes the videos. On Windows: `winget install Gyan.FFmpeg`, then open a new terminal or window
 - A graphics card helps a lot. A Radeon RX 6600 takes about 5 seconds a frame: about 15 minutes for the side view, 28
-  for the pause, 37 for the sit, 45 for the flop and 29 for the cinematic; nearly twice that with `--clean fine`. Nvidia, Intel and Apple
+  for the pause, 37 for the sit, 45 for the flop, 29 for the cinematic, and about 80 each for the box and the yarn; nearly twice that with `--clean fine`. Nvidia, Intel and Apple
   cards should work too, but only AMD on Windows has been tested.
 
 ## Make the videos
@@ -82,7 +82,7 @@ video also counts for the smaller size. Only one of each is kept: a new render r
 
 One thing renders at a time and the rest waits in line. The window shows when the line will be done, and its list lets you take
 out a video, a whole cat or everything, or give all that waits the same quality and size. It also shows the progress and the
-newest frame, and can stop, continue and play. **Free up space** deletes the single frames of finished videos (60 to 320 MB
+newest frame, and can stop, continue and play. **Free up space** deletes the single frames of finished videos (60 to 870 MB
 each), after asking, and leaves those a render can still use. The window needs
 [Python 3](https://www.python.org/downloads/); `pip install pillow` is optional and makes the pictures smoother.
 
@@ -131,12 +131,13 @@ and end at the side view. Render them with the same options, or the cat changes 
 | `?v=box` | the clip with the box |
 | `?v=yarn` | the clip with the ball of yarn |
 | `?v=run`, `?v=mouse` | the cat's run, and what the mouse does |
-| `?walk=1` | the cat walks across the window now and then. Sometimes it stops, sits down or rolls belly up to look at you, or the camera goes around it. About one time in five a mouse comes by first, and the cat runs after it. About one time in eight a box falls from above, and the cat leaps in. And just as often a ball of yarn rolls in to play with. Click the window to call it |
+| `?walk=1` | the cat walks across the window now and then. Sometimes it stops, sits down or rolls belly up to look at you, or the camera goes around it. About one time in five a mouse comes by first, and the cat runs after it. About one time in eight a box falls from above, and the cat leaps in. And just as often a ball of yarn rolls in to play with. It never does the same twice in a row. Click the window to call it |
 | `&size=30` | with `walk`: the cat's picture is 30 % of the window's height (default 50) |
 | `&stop=look` | with `walk`: it stops and looks at you on every crossing. `stop=sit`: it sits down every time; `stop=flop`: it rolls belly up; `stop=cinematic`: the camera goes around it, each time in one of the ways you have rendered (`&camera=swing`, `back` or `circle`: always in that one); `stop=chase`: it runs after the mouse; `stop=box`: the box falls in; `stop=yarn`: the ball of yarn rolls in; `stop=no`: it just walks |
 | `&rest=120` | with `walk`: it stays away for up to 120 seconds between two crossings (default 20) |
 | `&on=scene` | with `walk`, in OBS: it crosses only when you change the scene |
 | `&on=live` | with `walk`, in OBS: it crosses when the stream or the virtual camera starts. `&on=scene,live` does both |
+| `&goal=1` | with `walk`: it runs across and back as soon as you score in Rocket League. That takes the run, and Goal Reactor, a separate program that tells the page about your goals on this PC (`http://127.0.0.1:8766/goals`). `&on=goal`: it comes only then |
 | `?bg=transparent` | no background, for OBS; or a colour, like `?bg=0000ff` |
 
 To let the cat walk over your stream, add a **Browser** source in OBS as wide as the canvas. Leave **Local file** off,

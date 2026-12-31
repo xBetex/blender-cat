@@ -26,9 +26,11 @@
                     and roll belly up; &stop=cinematic: the camera leaves the
                     side view, with &camera=swing, back or circle always in that way; &stop=chase: a mouse comes by, and
                     the cat runs after it; &stop=box: a box falls from above, and the cat leaps in; &stop=yarn: a ball of yarn rolls in, and
-                    the cat plays with it; &stop=no: just walk (without it: now and then, one of them)
+                    the cat plays with it; &stop=no: just walk (without it: one of them now and then, never the same twice in a row)
          &on=scene  in OBS: cross only when the scene changes; &on=live: when the stream or virtual camera starts;
                     &on=scene,live: both
+         &goal=1    run across and back as soon as you score in Rocket League, if goal_reactor.py is running; &on=goal: come
+                    only then
      ?bg=transparent (OBS) or ?bg=RRGGBB; default green for Chroma Key. -->
 <video loop muted playsinline></video>
 <canvas hidden></canvas>
@@ -115,8 +117,20 @@
     if (strides.flop) clips.flop = { tapes: flops, from: 104, to: 624, far: stopping(strides.flop) };
     for (const { name, ...clip } of cinema) clips[name] = { ...clip, far: stopping(strides[name]) };
     const ENTER = 0.08;                            // the picture's empty edge in front of the whiskers
-    const CHASES = 0.2, BOXES = 0.12, YARNS = 0.12;          // how often it is a chase instead, a box falls from above, or a ball of yarn rolls in
+    // How often each thing happens; walk: it just walks across. Never the same twice in a row, so the frequent ones come a
+    // little less often than this. What isn't rendered leaves its share to the others.
+    const SHARES = { chase: 0.22, box: 0.12, yarn: 0.12, walk: 0.16, pause: 0.095, sit: 0.095, flop: 0.095, cinematic: 0.095 };
+    let last, lastFilm;                            // what it was the last time, and which camera
     const hunt = strides.mouse && strides.run && { mouse: tape('mouse'), cat: tape('run') };
+
+    const on = q.get('on'), goals = q.get('goal') === '1' || (on || '').split(',').some(word => word.trim() === 'goal');
+    const glad = goals && strides.run && { sheet: canvas.cloneNode(), tape: tape('run') };
+    if (glad) {
+      canvas.style.transition = 'opacity 0.25s';
+      glad.sheet.style.cssText = 'position: fixed; inset: 0;';
+      glad.sheet.hidden = true;
+      canvas.after(glad.sheet);
+    }
 
     // The box (box.py). Its video begins with the box alone, falling and coming to rest. Then comes the cat, exactly where the
     // walk's picture would show it, but this picture is wider: it has more of the floor ahead of the cat. It stands still until the
@@ -163,25 +177,37 @@
       next = { ...clip, name, tape, at: -1 };
     }
 
+    function plan() {
+      const can = kind => kind === 'walk' || { chase: hunt, box: parcel, yarn: skein }[kind]?.ready
+        || (kinds[kind] || []).some(name => clips[name]);
+      if (always || !stopsBy.length) return always && can(always) ? always : 'walk';
+      const open = Object.keys(SHARES).filter(kind => kind !== last && can(kind));
+      let at = Math.random() * open.reduce((sum, kind) => sum + SHARES[kind], 0);
+      return open.find(kind => (at -= SHARES[kind]) < 0) || 'walk';
+    }
+
     function cross() {
       if (crossing) return;
+      if (glad?.runs) return later();
       crossing = true;
       clearTimeout(timer);
       measure();
       count = 0;                                   // clips used
       gone = ENTER;                                // distance walked, in picture widths
       back = Math.random() < 0.5;                  // walking to the right
-      const chance = always || !stopsBy.length ? 1 : Math.random();
-      if (parcel?.ready && (always === 'box' || chance < BOXES)) return deliver();
-      if (skein?.ready && (always === 'yarn' || chance > 1 - YARNS && chance < 1)) return rollIn();
-      if (hunt?.ready && (always === 'chase' || !always && stopsBy.length && Math.random() < CHASES)) return chase();
+      last = plan();
+      if (last === 'box') return deliver();
+      if (last === 'yarn') return rollIn();
+      if (last === 'chase') return chase();
       const stops = [];                            // clips after which a stop would show the whole cat
-      stopAs = pick(stopsBy.map(kind => pick((kinds[kind] || []).filter(name => clips[name]))).filter(Boolean));
+      const films = (kinds[last] || []).filter(name => clips[name]);
+      stopAs = pick(films.length > 1 ? films.filter(name => name !== lastFilm) : films);
       for (let n = 0; stopAs && n < 40; n++) {
         const at = ENTER + (clips.plain || clips.flick).far(n * 104) + clips[stopAs].far(100);      // by then it stands
         if (at > 0.82 && at < W / w + 0.08) stops.push(n);   // its tail and whiskers, in picture widths
       }
-      stopAt = stops.length && (always || Math.random() < 0.7) ? pick(stops) : -1;
+      stopAt = stops.length ? pick(stops) : -1;
+      if (stopAt < 0) last = 'walk'; else lastFilm = stopAs;
       now = next = null;
       choose();
       roll();
@@ -421,10 +447,56 @@
       now = next = null;
       waits = null;
       crossing = false;
+      canvas.style.opacity = 1;
+      later();
+    }
+
+    function later() {
+      clearTimeout(timer);
       if (!on) timer = setTimeout(cross, 1000 * (1 + Math.random() * (rest - 1)));
     }
 
-    const on = q.get('on');
+    // You scored: the cat runs across at once, and back. It has a canvas and a tape of its own, so it need not wait for a
+    // crossing to end. A cat that is on its way fades out, and finishes its crossing unseen.
+    async function cheer() {
+      if (!glad?.ready || glad.runs) return;
+      glad.runs = true;
+      if (crossing) canvas.style.opacity = 0;
+      const { sheet, tape } = glad, pen = sheet.getContext('2d'), step = strides.run.step;
+      let left = Math.random() < 0.5;
+      sheet.hidden = false;
+      for (const wait of [0, 350]) {
+        await new Promise(done => setTimeout(done, wait));
+        await new Promise(there => { tape.onseeked = there; tape.pause(); tape.currentTime = 0.1 / 60; });
+        tape.onseeked = null;
+        await new Promise(done => {
+          let over = false;
+          const end = () => { over = true; tape.pause(); pen.clearRect(0, 0, W, H); done(); };
+          const frame = time => {
+            if (over) return;
+            const gone = ENTER + step * Math.round(time * 60);
+            measure();
+            if (gone > W / w + 1) return end();
+            if (sheet.width !== W || sheet.height !== H) { sheet.width = W; sheet.height = H; }
+            pen.clearRect(0, 0, W, H);
+            pen.save();
+            if (!left) { pen.translate(W, 0); pen.scale(-1, 1); }      // the cat in the video faces left
+            pen.drawImage(tape, Math.round(W - gone * w), H - h, w, h);
+            pen.restore();
+            watch();
+          };
+          const watch = () => tape.requestVideoFrameCallback ? tape.requestVideoFrameCallback((_, shown) => frame(shown.mediaTime))
+            : requestAnimationFrame(() => frame(tape.currentTime));
+          tape.onended = end;
+          watch();
+          tape.play().catch(end);
+        });
+        left = !left;
+      }
+      sheet.hidden = true;
+      glad.runs = false;
+    }
+
     const signals = { scene: ['obsSceneChanged'], live: ['obsStreamingStarted', 'obsVirtualcamStarted'] };
     const ready = tape => new Promise((yes, no) => {
       if (tape.readyState > 1) return yes(true);
@@ -434,9 +506,9 @@
     });
     const have = tapes => Promise.all(tapes.map(ready)).then(() => true, () => false);
     const lots = [[video, second], pauses, sits, flops, ...cinema.map(({ tapes }) => tapes)];
-    for (const tape of [...lots.flat(), ...hunt ? [hunt.mouse, hunt.cat] : [], ...parcel ? parcel.tapes : [], ...skein ? skein.tapes : []]) tape.preload = 'auto';
+    for (const tape of [...lots.flat(), ...hunt ? [hunt.mouse, hunt.cat] : [], ...glad ? [glad.tape] : [], ...parcel ? parcel.tapes : [], ...skein ? skein.tapes : []]) tape.preload = 'auto';
     const box = parcel && have(parcel.tapes), yarn = skein && have(skein.tapes);
-    const prey = hunt && have([hunt.mouse, hunt.cat]);
+    const prey = hunt && have([hunt.mouse, hunt.cat]), runner = glad && have([glad.tape]);
     Promise.all(lots.map(have)).then(async ([side, pause, sit, flop, ...shown]) => {
       // Do without what isn't rendered. The pause brings a walk of its own, so it can do without the side view. Videos with
       // different steps were made before and after the walk was changed: don't join those.
@@ -456,6 +528,8 @@
       if (hunt) hunt.ready = await prey;
       if (parcel) parcel.ready = await box && joins('box');
       if (skein) skein.ready = await yarn && joins('yarn');
+      if (glad) glad.ready = await runner;
+      if (glad) new EventSource('http://127.0.0.1:8766/goals').addEventListener('goal', cheer);     // it keeps trying until it is there
       addEventListener('click', cross);
       for (const word of on ? on.split(',') : [])
         for (const signal of signals[word.trim()] || []) addEventListener(signal, cross);

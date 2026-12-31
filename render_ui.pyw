@@ -65,7 +65,7 @@ VIDEOS = [                                          # poses: how many frames Ble
 VIDEO = {v["key"]: v for v in VIDEOS}
 COUNT = "eleven"                                    # the videos of a cat, with the three cameras of its cinematic
 MOUSE = (640, 360), 40, 2.8                         # one mouse for all cats, in one size: its picture is only a part of theirs. Seconds a frame
-WIDE, SLOWER = ("box", "yarn"), 1.2                 # these pictures are twice as wide as the cat's, and go by the size of that. They take longer
+WIDE = dict(box=1.2, yarn=1.8)                      # these pictures are twice as wide as the cat's, and go by the size of that. They take so much longer
 ROUND_FRAMES = 416                                  # the camera that goes round and back takes longer
 WALKS, SHARED = ("loop", "pause", "sit", "flop"), 91        # these begin with the same walk, and take so many frames of it from each other
 SECONDS = dict(stream=dict(fast=3.3, fine=5.5), full=dict(fast=5.4, fine=9.7))     # a frame, until this computer has shown its own speed
@@ -756,7 +756,7 @@ class App:
             frames *= 1 - s["ready"] / s["total"]
         elif job["kind"] == "render" and self.shares(job, before):
             frames -= SHARED
-        each = MOUSE[2] if job["key"] == "mouse" else pace(job["clean"], job["size"]) * (SLOWER if job["key"] in WIDE else 1)
+        each = MOUSE[2] if job["key"] == "mouse" else pace(job["clean"], job["size"]) * WIDE.get(job["key"], 1)
         return 1 + (frames * each + ENCODE_SECONDS) / 60
 
     def same(self, a, b):
